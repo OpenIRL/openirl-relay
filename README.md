@@ -1,159 +1,320 @@
-# SRTla Receiver
+# OpenIRL Relay
 
-SRTla receiver with support for multiple streams and statistics integration.
+A low-latency live media **relay**. A publisher pushes one stream in over some
+transport; Relay buffers it and serves it to many consumers, optionally over a
+*different* transport, at sub-second latency. No transcoding — same codec in and
+out; the only adaptation is container remuxing when an egress protocol requires
+it.
 
-## Project Information
+Every stream follows the **streamid principle**: one key authorises ingest, a
+different key authorises playback.
 
-This project is based on the following components:
+## Features
 
-- SRT: [OpenIRL/srt](https://github.com/OpenIRL/srt)
-- SRTla: [OpenIRL/srtla](https://github.com/OpenIRL/srtla)
-- SRT-Live-Server: [OpenIRL/srt-live-server](https://github.com/OpenIRL/srt-live-server)
+- **Ingest:** SRT, SRTLA (bonded uplinks).
+- **Egress:** SRT — a consumer connects and pulls the stream.
+- Live **stats** per publisher, and per-peer for bonded ingest.
+- A minimal **management API** + SQLite persistence for key mappings.
+- A **signed, license-gated plugin system** for optional extensions.
 
-### Project Support
+## Install
 
-If you'd like to support this project, please visit my GoFundMe page: [gofundme](https://gofund.me/07644414)
+You need an **x86-64** Linux server with a public IP and **Docker** installed. A
+domain is optional — see below. ARM servers are not supported: the image is
+`linux/amd64`, and real-time media does not survive emulation.
 
-Your support helps enable further development and improvements.
+```sh
+curl -Lso relay.sh https://raw.githubusercontent.com/OpenIRL/openirl-relay/refs/heads/main/relay.sh
+chmod 700 relay.sh
+./relay.sh install
+```
 
-## Getting Started
+The installer asks for a handful of things (domain or not, a password for the
+management UI, an e-mail for Let's Encrypt), then writes `.env.prod`, fetches
+[`docker-compose.prod.yml`](docker-compose.prod.yml) and starts everything. It
+prints your URLs at the end.
 
-### Install the Receiver
+Everything is served over HTTPS with real Let's Encrypt certificates. **Port 80
+must be reachable from the internet**, otherwise certificates cannot be issued.
 
-The Receiver provides a shell script for easy installation on Ubuntu and Debian. Complete the following steps to install
-using the shell script:
+### No domain? That works too
 
-1. Download the runtime management script (`receiver.sh`) to your machine:
-   ```shell
-   curl -Lso receiver.sh "https://raw.githubusercontent.com/OpenIRL/srtla-receiver/refs/heads/main/receiver.sh" && chmod 700 receiver.sh
-   ```
-2. Run the installer script. It will create `./data` directory and `./.apikey` file they will be created realtive to the
-   location of the `receiver.sh`
-   ```shell
-   ./receiver.sh install
-   ```
-3. Complete the prompts in the installer (most time just pressing enter)
+If you answer "no" when asked about a domain, the installer derives a hostname
+from your server's IP using [sslip.io](https://sslip.io), which resolves
+`203-0-113-7.sslip.io` back to `203.0.113.7`. Let's Encrypt issues a normal
+certificate for that name, so you get proper HTTPS with no DNS setup and no
+browser warnings.
 
-### Create First Publisher
+Note that media URLs still use the raw IP, so a stream in progress never depends
+on sslip.io being reachable.
 
-To use the started container, open the management URL (e.g., `http://127.0.0.1:3000`) shown in the console in your browser.
+### Where things listen
 
-#### Configuration Steps
+The management UI is deliberately **not** on port 443 — that port serves only
+the public stats endpoint. The UI gets its own port:
 
-1. Click on "Configure Settings" on the welcome screen
-2. In the modal that opens, you'll find 2 input fields and one switch. Enter the API key shown in the console
-   - If you don't have the API key anymore, navigate to the directory where srtla-receiver is installed and run `cat .apikey`
-3. Click "Save" after entering the API key
-4. On the next screen, a new "Add Stream" button will appear. Click it and optionally fill in a description
-5. After adding the publisher, click the arrow icon. In the Player section, you'll find a link icon
-6. Click the link icon to get the stream URLs including the stats URLs as shown in the examples below
+| URL | What |
+|-----|------|
+| `https://<your-host>:7443` | management UI (login required) |
+| `https://<your-host>/stats/<play-key>` | public stats for one stream |
 
-#### Sending a Stream
+Change the UI port with `UI_PORT` in `.env.prod` if 7443 clashes with something.
 
-##### SRTla
+## Your first stream
 
-| Type    | URL                                                                     |
-|---------|-------------------------------------------------------------------------|
-| Schema  | `srtla://<your-ip>:5000?streamid=<publish-key>`                         |
-| Example | `srtla://127.0.0.1:5000?streamid=live_7388b95f0a6c4f69954f4519f204a554` |
+1. Open the management UI and log in with the password you set during install.
+2. Add a stream. You get two keys: a **publish key** and a **play key**.
+3. The UI shows the ready-made connection URLs for both.
 
-##### SRT
+### Sending a stream
 
-| Type    | URL                                                                   |
-|---------|-----------------------------------------------------------------------|
-| Schema  | `srt://<your-ip>:4001?streamid=<publish-key>`                         |
-| Example | `srt://127.0.0.1:4001?streamid=live_7388b95f0a6c4f69954f4519f204a554` |
+| Protocol | URL |
+|----------|-----|
+| SRTLA (bonded) | `srtla://<host>:5000?streamid=<publish-key>` |
+| SRT | `srt://<host>:4000?streamid=<publish-key>` |
+| RIST *(plugin)* | `rist://<host>:1968?cname=<publish-key>` |
+| RTMP *(plugin)* | `rtmp://<host>/live/<publish-key>` (port 1935) |
 
-#### Receiving a Stream
+### Receiving a stream
 
-##### SRT
+| Protocol | URL |
+|----------|-----|
+| SRT | `srt://<host>:4001?streamid=<play-key>` |
+| RTMP *(plugin)* | `rtmp://<host>:1936/<play-key>` |
 
-| Type    | URL                                                                   |
-|---------|-----------------------------------------------------------------------|
-| Schema  | `srt://<your-ip>:4000?streamid=<play-key>`                            |
-| Example | `srt://127.0.0.1:4000?streamid=play_60a0055a7fdb436d92fab3a943f5c55c` |
+Give the publish key only to whoever sends the stream, and the play key to
+whoever plays it. They are not interchangeable.
 
-## Statistics Integration
+## Stats and NOALBS
 
-The SRTla Receiver provides a statistics interface that can be used for integration with tools like NOALBS (Node OBS Automatic Live Switching).
+Each stream exposes a read-only stats endpoint, addressed by its **play key**:
 
-### Statistics Endpoint
+```
+https://<your-host>/stats/<play-key>
+```
 
-| Type    | URL                                                                 |
-|---------|---------------------------------------------------------------------|
-| Schema  | `http://<your-ip>:8080/stats/<play-id>`                             |
-| Example | `http://127.0.0.1:8080/stats/play_60a0055a7fdb436d92fab3a943f5c55c` |
-
-### Statistics Endpoint Legacy (NOALBS version < 2.14.0)
-
-| Type             | URL                                                                          |
-|------------------|------------------------------------------------------------------------------|
-| Schema (Legacy)  | `http://<your-ip>:8080/stats/<play-id>?legacy=1`                             |
-| Example (Legacy) | `http://127.0.0.1:8080/stats/play_60a0055a7fdb436d92fab3a943f5c55c?legacy=1` |
-
-### NOALBS Integration
-
-To use the SRTla Receiver with NOALBS, you can specify the statistics endpoint in your NOALBS configuration. This allows
-for automatic scene switching based on stream metrics.
-Example NOALBS configuration:
+While a publisher is connected over a single link:
 
 ```json
 {
-   # rest of the config ...
-      "switcher": {
-         # rest of the config ...
-            "streamServers": [
-                {
-                  "streamServer": {
-                     "type": "OpenIRL",
-                     "statsUrl": "http://127.0.0.1:8080/stats/play_60a0055a7fdb436d92fab3a943f5c55c"
-                  },
-                  "name": "Stream",
-                  "priority": 0,
-                  "enabled": true
-               }
-            ]
-         # rest of the config ...
-      }
-   # rest of the config ...
+  "status": "ok",
+  "publisher": {
+    "dropped_pkts": 30,
+    "rtt": 15.5,
+    "buffer": 2920,
+    "bitrate": 8000,
+    "throughput": 8300,
+    "uptime": 3600,
+    "latency": 3000
+  }
 }
 ```
-<details>
-<summary>NOLABS Version < 2.14.0</summary>
+
+| Field | Unit | |
+|-------|------|---|
+| `dropped_pkts` | count | always present |
+| `buffer` | ms | always present |
+| `bitrate` | kbit/s | always present |
+| `throughput` | kbit/s | always present |
+| `uptime` | s | always present |
+| `rtt` | ms | single link only — replaced by `peers` when bonded |
+| `latency` | ms | omitted when the protocol negotiates none (e.g. RIST) |
+| `quality`, `jitter` | %, ms | only when the transport measures them |
+
+With a **bonded** ingest (SRTLA, RIST) there is no connection-level `rtt`.
+Per-link values move into `peers` instead:
 
 ```json
 {
-   # rest of the config ...
-      "switcher": {
-         # rest of the config ...
-            "streamServers": [
-                {
-                  "streamServer": {
-                     "type": "SrtLiveServer",
-                     "statsUrl": "http://127.0.0.1:8080/stats/play_60a0055a7fdb436d92fab3a943f5c55c?legacy=1",
-                     "publisher": "live"
-                  },
-                  "name": "Stream",
-                  "priority": 0,
-                  "enabled": true
-               }
-            ]
-         # rest of the config ...
-      }
-   # rest of the config ...
+  "status": "ok",
+  "publisher": {
+    "dropped_pkts": 30,
+    "buffer": 2920,
+    "bitrate": 8000,
+    "throughput": 8300,
+    "uptime": 3600,
+    "latency": 3000,
+    "peers": [
+      {"connection_id": "a3f2b1c0", "bitrate": 5000, "throughput": 5200,
+       "rtt": 12.0, "jitter": 1.2, "uptime": 3600},
+      {"connection_id": "b7e4d9f1", "bitrate": 3000, "throughput": 3100,
+       "rtt": 28.5, "jitter": 2.4, "uptime": 3400}
+    ]
+  }
 }
 ```
 
-</details>
+When nobody is streaming, the response is still `200 ok` — the `publisher` key
+is simply absent (not `null`):
 
-## Troubleshooting
+```json
+{"status": "ok", "message": "Publisher is currently not streaming"}
+```
 
-If you encounter issues with the SRTla Receiver, ensure that:
+An unknown play key gives `{"status": "error", "message": "unknown player key"}`.
 
-- All required ports (5000/udp, 4000/udp, 4001/udp, 8080/tcp) are accessible
-- Stream IDs are correctly formatted
-- Your firewall settings allow UDP traffic on the configured ports
+For [NOALBS](https://github.com/NOALBS/nginx-obs-automatic-low-bitrate-switching)
+scene switching:
+
+```json
+{
+  "streamServer": {
+    "type": "OpenIRL",
+    "statsUrl": "https://<your-host>/stats/<play-key>"
+  },
+  "name": "Stream",
+  "priority": 0,
+  "enabled": true
+}
+```
+
+Requires **NOALBS 2.14.0 or newer**. The older `SrtLiveServer` stats format
+(`?legacy=1`) is not served by Relay.
+
+## Ports
+
+Open these in your firewall. UDP matters — media will not flow otherwise.
+
+| Port | Protocol | Purpose | Expose? |
+|------|----------|---------|---------|
+| `80` | tcp | Let's Encrypt challenge, redirect to HTTPS | **yes, required** |
+| `443` | tcp | public stats | yes |
+| `7443` | tcp | management UI (`UI_PORT`) | yes |
+| `4000` | udp | SRT ingest | yes |
+| `4001` | udp | SRT egress | yes |
+| `5000` | udp | SRTLA ingest | yes |
+| `1968` | udp | RIST ingest *(plugin)* | if used |
+| `1935` | tcp | RTMP ingest *(plugin)* | if used |
+| `1936` | tcp | RTMP egress *(plugin)* | if used |
+| `8080` | tcp | public stats | not directly — reached through 443 |
+| `8081` | tcp | management API + `/health` | **no** — control plane, stays internal |
+
+In the production stack, 8080 and 8081 are never published to the host; the UI
+and Traefik reach them over the internal Docker network.
+
+## Upgrading from srtla-receiver
+
+Relay replaces the `srtla-receiver` stack (SRT Live Server, `srtla_rec` and the
+management UI). Install Relay as described above, then import your stream IDs:
+
+```sh
+./relay.sh migrate /path/to/srtla-receiver/data/streams.db
+```
+
+The command stops the relay, backs up its database, copies every publisher and
+player key and starts the relay again. Keys that Relay does not accept or that
+already exist are skipped and listed. Encoders and players keep their keys.
+
+What changes:
+
+- **API keys are not migrated.** Create new ones in the management UI: the old
+  stack sent them over plain HTTP.
+- **SRT ports are swapped.** Publish on `4000` (was `4001`), play on `4001`
+  (was `4000`). SRTLA stays on `5000`.
+- **Stats** are served over HTTPS at `https://<your-host>/stats/<play-key>`
+  instead of `http://<your-ip>:8080/stats/<play-key>`. The legacy format
+  (`?legacy=1`) is gone.
+
+Stop the old stack before installing Relay: both use the same ports.
+
+## Managing the server
+
+```sh
+./relay.sh status          # container status and your URLs
+./relay.sh logs relay      # follow logs (relay | ui | traefik)
+./relay.sh update          # pull newer images and recreate
+./relay.sh migrate <db>    # import stream IDs from srtla-receiver
+./relay.sh stop            # stop
+./relay.sh start           # start
+```
+
+Secrets live in `.env.prod` (mode 600): the UI password hash, the session
+secret, and the management API key. Back that file up — and never commit it.
+
+## Editions & licensing
+
+The **base is source-available** under **PolyForm Perimeter 1.0.1**: free for
+**any use, including commercial** (e.g. streaming or selling your own content),
+at any scale. **Reselling Relay, or offering it as a competing relay or
+relay-hosting service, is not permitted under this license and requires a
+separate, paid commercial license.**
+
+Optional extensions ship as **signed, license-gated plugins** made by OpenIRL.
+Without a license, Relay runs all base features and contacts no server.
+
+See [`LICENSING.md`](LICENSING.md) for the details, including the Elastic
+License 2.0 terms of the license-enforcement files and the third-party
+components.
+
+## Extensions
+
+Optional functions, delivered as signed, license-gated plugins:
+
+**Transports**
+- **RTMP egress** — serve the stream as RTMP to a pulling consumer
+- **RIST ingest** — ingest over RIST (bonded)
+
+**Access & control**
+- **Access control** — admission rules for ingest/egress keys
+- **Kick** — disconnect a live publisher without deleting its key
+
+**Observability**
+- **Webhooks** — push stream-lifecycle events to your endpoints
+- **Stats history** — retain and query historical per-stream stats
+- **Metering** — usage metering
+- **Audit log** — record management-API actions
+
+## Configuration
+
+Two files, with different jobs:
+
+- [`.env.prod`](.env.prod.example) — deployment: hostnames, ports, secrets. Written
+  by `relay.sh install`; see [`.env.prod.example`](.env.prod.example) for every
+  variable.
+- [`relay.toml`](relay.toml) — the relay itself: listen ports, buffer sizing,
+  rate limits, database path, plugin dir, logging. Uncomment the mount in
+  `docker-compose.prod.yml` to override the built-in defaults.
+
+If you change a listen port in `relay.toml`, publish the same port in the
+compose file — Relay advertises its configured ports to the UI, so the two must
+match.
+
+## Building & development
+
+Relay depends on the patched **libsrt** fork (SRTLA demux lives inside it),
+vendored as the **`srt` git submodule** and passed to the Docker build as a
+named build context. Clone with `--recurse-submodules` (or run
+`git submodule update --init` afterwards).
+
+```sh
+git clone --recurse-submodules git@github.com:OpenIRL/openirl-relay.git
+cd openirl-relay
+docker compose up --build
+```
+
+This builds Relay from source and publishes the management API on
+`127.0.0.1:8081`. On first start the log prints a **bootstrap management API
+key** exactly once:
+
+```sh
+docker compose logs relay | grep bootstrap
+```
+
+The management UI lives in its own repository and runs from there, pointed at
+that port. See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the image/CI/release
+flow and the end-to-end smoke test.
 
 ## Contributing
 
-Contributions to the project are welcome! Please open an issue or pull request on GitHub.
+Bug reports and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md)
+first; it covers the build, the test suite and the commit format.
+
+## Security
+
+Do not open a public issue for a vulnerability. See [`SECURITY.md`](SECURITY.md).
+
+## License
+
+Base: [PolyForm Perimeter 1.0.1](LICENSE.md). License-enforcement files:
+[Elastic License 2.0](LICENSES/Elastic-2.0.txt). See
+[`LICENSING.md`](LICENSING.md).

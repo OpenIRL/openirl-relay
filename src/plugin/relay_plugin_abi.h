@@ -1,0 +1,292 @@
+/* relay_plugin_abi.h — the ONLY header shared with plugin authors (i.e. the
+ * vendor's private plugin monorepo). Everything crossing the boundary is C:
+ * opaque handles, byte buffers, ints, UTF-8 strings — never STL types.
+ *
+ * Ownership rule: caller owns, callee copies. Strings are
+ * valid only for the duration of the call.
+ */
+#ifndef RELAY_PLUGIN_ABI_H
+#define RELAY_PLUGIN_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RELAY_ABI_VERSION 1u
+
+/* ---- log levels (host-owned logger) ------------------------------------- */
+#define RELAY_LOG_ERROR 0
+#define RELAY_LOG_WARN  1
+#define RELAY_LOG_INFO  2
+#define RELAY_LOG_DEBUG 3
+
+/* ---- engine access ------------------------------------------------------ */
+
+/* Opaque handles owned by the host. */
+typedef struct RelayStream RelayStream;
+typedef struct RelayConsumer RelayConsumer;
+
+/* Typed denials (mirror of core::DenyReason). */
+#define RELAY_DENY_NOT_FOUND      1
+#define RELAY_DENY_NOT_AUTHORIZED 2
+#define RELAY_DENY_NOT_LIVE       3
+#define RELAY_DENY_ALREADY_ACTIVE 4
+
+/* ---- adapter vtables (plugin -> host registration) ----------------------
+ * A protocol plugin owns its listener/socket machinery and uses the host's
+ * authorize/push/consume calls for everything stream-related, so buffering,
+ * stats and teardown are inherited from the engine.
+ */
+typedef struct RelayIngestVtable {
+    /* Create an adapter instance; return an opaque self pointer or NULL. */
+    void* (*create)(void);
+    /* Bind listeners; 0 = ok. */
+    int (*start)(void* self);
+    void (*stop)(void* self);
+    void (*destroy)(void* self);
+} RelayIngestVtable;
+
+typedef struct RelayEgressVtable {
+    void* (*create)(void);
+    int (*start)(void* self);
+    void (*stop)(void* self);
+    void (*destroy)(void* self);
+} RelayEgressVtable;
+
+/* Alternative authorization/registry backend. While one is
+ * registered the local stream-id CRUD is disabled. */
+typedef struct RelayAuthorizerVtable {
+    void* (*create)(void);
+    void (*destroy)(void* self);
+    /* 0 = allowed (ingest_key_out receives the canonical stream identity,
+     * NUL-terminated, buffer of ingest_key_cap bytes); otherwise a
+     * RELAY_DENY_* code. */
+    int (*authorize_ingest)(void* self, const char* key, char* ingest_key_out,
+                            size_t ingest_key_cap);
+    int (*authorize_egress)(void* self, const char* key, char* ingest_key_out,
+                            size_t ingest_key_cap);
+    /* Cache invalidation hooks; may be NULL. */
+    void (*on_stream_started)(void* self, const char* ingest_key);
+    void (*on_stream_stopped)(void* self, const char* ingest_key);
+} RelayAuthorizerVtable;
+
+/* ---- feature-plugin hooks -------------------------------------
+ * Observers and management API routes let the openirl.feature.* plugins
+ * add capability without touching base internals. Registered in init().
+ */
+
+/* A ~1 s stats sample for one live stream (mirrors core::PublisherStats).
+ * `peers_json` is a JSON array string for bonded ingest, or NULL for a single
+ * path: one object per link, the `peers` shape of /stats/{key},
+ *   {"connection_id":"a3f2b1c0","bitrate":5000,"throughput":5200,
+ *    "rtt":38.5,"jitter":1.2,"uptime":120}
+ * where a number the transport does not measure is omitted (never 0).
+ * Strings valid only for the call. */
+typedef struct RelayStatsSample {
+    const char* ingest_key;
+    uint32_t bitrate_kbps;    /* usable payload (group total when bonded) */
+    uint32_t throughput_kbps; /* incl. retransmits */
+    double rtt_ms;            /* <0 when bonded (per-peer in peers_json) */
+    uint64_t dropped_pkts;
+    uint64_t uptime_s;
+    int consumer_count;       /* current players on this stream */
+    const char* peers_json;   /* JSON array or NULL */
+} RelayStatsSample;
+
+/* Passive lifecycle/stats observer (feature-audit-log, -metering, -webhooks,
+ * -stats-history). Every callback may be NULL. The host owns the calling
+ * thread; keep callbacks prompt and never block on network I/O without a
+ * timeout. */
+typedef struct RelayObserverVtable {
+    void* (*create)(void);
+    void (*destroy)(void* self);
+    /* Stream lifecycle keyed by the canonical ingest key. */
+    void (*on_stream_started)(void* self, const char* ingest_key);
+    void (*on_stream_stopped)(void* self, const char* ingest_key);
+    /* Periodic sample for every live stream (~1 s cadence). */
+    void (*on_stats_sample)(void* self, const RelayStatsSample* sample);
+    /* Management-plane mutation for the audit trail: who did what
+     * (actor may be "", e.g. a key/mapping/config change or a kick). */
+    void (*on_admin_action)(void* self, const char* actor, const char* action,
+                            const char* detail);
+} RelayObserverVtable;
+
+/* One management-API request handed to a plugin route. Strings/buffers are
+ * valid only for the duration of handle(). `params_json` carries the pattern's
+ * captured path params as a JSON object (e.g. {"ingest_key":"cam1"}; a
+ * ":name+" capture keeps its slashes: {"ingest_key":"publish/live/cam1"}). */
+typedef struct RelayApiRequest {
+    const char* method;      /* "GET", "POST", ... */
+    const char* path;        /* concrete request path */
+    const char* query;       /* raw query string, "" when none */
+    const char* params_json; /* captured path params as a JSON object */
+    const char* body;        /* request body ("" when none) */
+    size_t body_len;
+} RelayApiRequest;
+
+/* The plugin calls this exactly once from handle() to emit its response; the
+ * host copies the body (caller-owns rule). */
+typedef void (*relay_api_respond_fn)(void* resp_token, int status,
+                                     const char* content_type, const char* body,
+                                     size_t body_len);
+
+typedef struct RelayApiRouteVtable {
+    void* (*create)(void);
+    void (*destroy)(void* self);
+    void (*handle)(void* self, const RelayApiRequest* req,
+                   relay_api_respond_fn respond, void* resp_token);
+} RelayApiRouteVtable;
+
+/* Admission filter (feature-access-control): consulted at the adapter
+ * admission point, BEFORE authorize_* succeeds, so a denied origin never opens
+ * a Stream. `direction` is "ingest" or "egress"; `remote_addr` is the peer IP
+ * ("" if the adapter did not supply one). Return 0 to allow, non-zero to deny
+ * (fail closed). Filters run in registration order; the first deny wins. */
+typedef struct RelayAdmissionVtable {
+    void* (*create)(void);
+    void (*destroy)(void* self);
+    int (*admit)(void* self, const char* direction, const char* key,
+                 const char* remote_addr);
+} RelayAdmissionVtable;
+
+/* ---- publisher stats (plugin -> host) -----------------------------------
+ * A ~1 s sample from an ingest plugin, mirroring core::PublisherStats field
+ * for field: same names, same units (kbps, ms).
+ */
+
+/* One bonded link (SRTLA / multipath RIST). Every number omits its field when
+ * negative: a transport that cannot measure one (librist reports no per-link
+ * payload rate or jitter) leaves it out rather than reporting a 0. */
+typedef struct RelayPublisherPeerStats {
+    const char* connection_id; /* stable per link, 8-hex, anonymized */
+    int64_t bitrate_kbps;      /* usable payload, this link */
+    int64_t throughput_kbps;   /* incl. retransmits, this link */
+    double rtt_ms;
+    double jitter_ms;
+    int64_t uptime_s;
+} RelayPublisherPeerStats;
+
+typedef struct RelayPublisherStats {
+    uint64_t dropped_pkts;
+    double rtt_ms;            /* <0 omits it (bonded: the peers carry theirs) */
+    int64_t buffer_ms;
+    uint32_t bitrate_kbps;    /* usable payload (group total when bonded) */
+    uint32_t throughput_kbps; /* incl. retransmits */
+    uint64_t uptime_s;
+    int64_t latency_ms;       /* <0 omits it (protocol negotiates none) */
+    double quality;           /* delivered share in %, <0 omits it */
+    double jitter_ms;         /* connection-level; <0 omits it */
+    const RelayPublisherPeerStats* peers; /* NULL unless bonded */
+    size_t peer_count;
+} RelayPublisherStats;
+
+/* ---- advertised endpoint (plugin -> host) -------------------------------
+ * What clients connect to, served through GET /api/v1/system so the
+ * UI builds connection URLs without knowing any protocol. `url_template`
+ * carries the protocol's key carrier; the UI fills in {host}, {port} and
+ * {key}. Example: "rtmp://{host}:{port}/live/{key}".
+ */
+typedef struct RelayEndpoint {
+    const char* protocol_id;  /* as registered, e.g. "rtmp" */
+    const char* direction;    /* "ingest" | "egress" */
+    int port;                 /* bound listen port, 1..65535 */
+    const char* url_template; /* must contain {key} */
+    const char* description;  /* one line for the UI, or NULL */
+} RelayEndpoint;
+
+/* ---- host API (host -> plugin, handed to init) -------------------------- */
+typedef struct RelayHostApi {
+    uint32_t abi_version;
+
+    /* logging (host owns the logger) */
+    void (*log)(int level, const char* component, const char* msg);
+
+    /* read-only config access ("server.srt.ingest_port" style dotted keys);
+     * returns NULL when unknown. The string is valid until the next call on
+     * the same thread. */
+    const char* (*config_get)(const char* key);
+
+    /* adapter registration */
+    int (*register_ingest)(const char* protocol_id, const RelayIngestVtable* vt);
+    int (*register_egress)(const char* protocol_id, const RelayEgressVtable* vt);
+    int (*register_authorizer)(const RelayAuthorizerVtable* vt);
+
+    /* controlled engine access (C shims over the stream registry):
+     * publisher path */
+    int (*authorize_ingest)(const char* key, const char* description, RelayStream** out);
+    /* Only for handles from authorize_ingest; -1 otherwise or once kicked. */
+    int (*stream_push)(RelayStream* stream, const uint8_t* data, size_t len);
+    void (*stream_release)(RelayStream* stream); /* publisher disconnect */
+    /* Publisher stats for a stream held via authorize_ingest; without it
+     * /stats/{key} reports the publisher as offline. Copied during the call. */
+    void (*stream_update_stats)(RelayStream* stream, const RelayPublisherStats* stats);
+
+    /* consumer path */
+    int (*authorize_egress)(const char* key, RelayStream** out);
+    RelayConsumer* (*consumer_open)(RelayStream* stream);
+    /* >0: bytes copied into buf; 0: timeout; <0: stream ended. */
+    int (*consumer_next)(RelayConsumer* consumer, uint8_t* buf, size_t cap, int timeout_ms);
+    void (*consumer_close)(RelayConsumer* consumer);
+
+    /* feature-plugin hooks. 0 = ok, non-zero = registration failed. */
+    int (*register_observer)(const RelayObserverVtable* vt);
+    /* Mount a route on the MANAGEMENT listener (bearer-authed like every
+     * /api/v1 route) inside the plugin's own namespace. The host serves it at
+     *   /api/v1/plugins/<plugin name><path_pattern>
+     * where <plugin name> is the manifest id without "openirl." and, for a
+     * feature plugin, without "feature." (openirl.feature.kick -> kick,
+     * openirl.ingest.rtmp -> ingest.rtmp). `path_pattern` is therefore
+     * RELATIVE ("/entries", never "/api/v1/..."): a plugin can neither shadow
+     * a built-in route nor be shadowed by one. Only valid during init().
+     * `method` is GET, POST, PUT, PATCH or DELETE. Pattern segments:
+     *   literal   [A-Za-z0-9._~-]+
+     *   :name     exactly one path segment
+     *   :name+    the rest of the path, '/' included; last segment only
+     * Captures land in RelayApiRequest.params_json. A stream key may contain
+     * '/', so it is always the TAIL of a route ("/streams/:ingest_key+") and
+     * never followed by a literal. Non-zero when the route is rejected. */
+    int (*register_api_route)(const char* method, const char* path_pattern,
+                              const RelayApiRouteVtable* vt);
+    /* Admission filter (feature-access-control). */
+    int (*register_admission_filter)(const RelayAdmissionVtable* vt);
+    /* Forcibly drop the publisher of a live stream (feature-kick). Consumers
+     * end as the Stream tears down. Returns 1 if a publisher was dropped, 0 if
+     * the stream was not live, <0 on error. */
+    int (*kick_stream)(const char* ingest_key);
+    /* Advertise an adapter's public endpoint, from its start() once the
+     * listener is bound. Replaces an earlier advertisement with the same
+     * protocol_id + direction. An adapter that advertises nothing gets no
+     * connection URL. Copied during the call. 0 = ok, non-zero = rejected. */
+    int (*advertise_endpoint)(const RelayEndpoint* endpoint);
+    /* Times this consumer fell behind the stream buffer and was moved forward
+     * to the oldest retained unit, skipping everything in between. When the
+     * count grows across a consumer_next call, the skipped data lies right
+     * before the bytes that call returned. */
+    uint64_t (*consumer_lag_events)(RelayConsumer* consumer);
+} RelayHostApi;
+
+/* ---- the single exported entry point ------------------------------------ */
+typedef struct RelayPluginManifest {
+    uint32_t abi_version;              /* must equal RELAY_ABI_VERSION */
+    const char* id;                    /* e.g. "openirl.egress.rtmp" */
+    const char* name;                  /* human readable */
+    const char* version;               /* plugin semver */
+    const char** required_entitlements; /* NULL-terminated array */
+    int (*init)(const RelayHostApi* host); /* register adapters; 0 = ok */
+    void (*shutdown)(void);            /* cleanup on server stop / unload */
+} RelayPluginManifest;
+
+/* Host calls this; plugin returns a static manifest. Pure data, no side
+ * effects. Returns NULL if host_abi_version is unsupported. */
+const RelayPluginManifest* relay_plugin_entry(uint32_t host_abi_version);
+
+typedef const RelayPluginManifest* (*relay_plugin_entry_fn)(uint32_t);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* RELAY_PLUGIN_ABI_H */

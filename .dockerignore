@@ -1,0 +1,10 @@
+.idea/
+.git/
+.github/
+build/
+cmake-build-*/
+# the libsrt fork submodule is supplied separately as a named build context
+srt/
+*.md
+!LICENSE.md
+!LICENSING.md

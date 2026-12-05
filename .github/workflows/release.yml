@@ -1,85 +1,92 @@
-name: 'Release'
+# Release: ONE image for everyone. Publishing a GitHub release builds the image
+# and pushes it to GHCR; its tag is the version (e.g. 1.2.3) and is injected into
+# build_info.
+#
+# linux/amd64 only, built natively — no QEMU. Emulated arm64 compilation of
+# libsrt + the relay took hours. ARM hosts are not supported: pulling the image
+# there fails with "no matching manifest", which is the intended failure.
+name: Release
 
 on:
   release:
     types: [ published ]
 
 env:
-  docker_repo: 'ghcr.io'
-  image_name: 'openirl/srtla-receiver'
+  IMAGE: ghcr.io/openirl/openirl-relay
 
 jobs:
   release:
+    name: Build & push image
     runs-on: ubuntu-latest
     permissions:
-      packages: write
       contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v3
-
-      # Determine version strategy based on release type and validate overrides
-      - name: Determine version strategy
-        id: version-strategy
-        shell: bash
-        run: |
-          # Default values for both release types
-          SRTLA_BRANCH="main"
-          SLS_TAG="latest"
-          
-          # Check if this is a pre-release
-          if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            RELEASE_TYPE="pre-release"
-            echo "Pre-release detected: using main/latest by default, overrides required"
-          else
-            RELEASE_TYPE="stable"
-            echo "Stable release detected: using main/latest"
-          fi
-          
-          # Check release description for component overrides
-          RELEASE_DESCRIPTION="${{ github.event.release.body }}"
-          
-          # Check for SRTla version override
-          if echo "$RELEASE_DESCRIPTION" | grep -qi "srtla:next"; then
-            if [[ "$RELEASE_TYPE" == "stable" ]]; then
-              echo "ERROR: srtla:next is not allowed in stable releases"
-              exit 1
-            fi
-            SRTLA_BRANCH="next"
-            echo "SRTla override: using next branch"
-          fi
-          
-          # Check for SLS version override
-          if echo "$RELEASE_DESCRIPTION" | grep -qi "sls:next"; then
-            if [[ "$RELEASE_TYPE" == "stable" ]]; then
-              echo "ERROR: sls:next is not allowed in stable releases"
-              exit 1
-            fi
-            SLS_TAG="next"
-            echo "SLS override: using next tag"
-          fi
-          
-          # Validate that pre-releases have at least one next component
-          if [[ "$RELEASE_TYPE" == "pre-release" && "$SRTLA_BRANCH" == "main" && "$SLS_TAG" == "latest" ]]; then
-            echo "ERROR: Pre-releases must use at least one next component (srtla:next or sls:next)"
-            exit 1
-          fi
-          
-          # Set outputs
-          echo "SRTLA_BRANCH=$SRTLA_BRANCH" >> $GITHUB_OUTPUT
-          echo "SLS_TAG=$SLS_TAG" >> $GITHUB_OUTPUT
-          
-          echo "Version configuration:"
-          echo "  Release type: $RELEASE_TYPE"
-          echo "  SRTla branch: $SRTLA_BRANCH"
-          echo "  SLS tag: $SLS_TAG"
-
-      - name: Docker Build
-        uses: ./.github/actions/docker-build
+      - uses: actions/checkout@v4
         with:
-          repository: ${{ env.docker_repo }}
+          submodules: recursive
+
+      - name: Version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-          image-name: ${{ env.image_name }}
-          srtla-branch: ${{ steps.version-strategy.outputs.SRTLA_BRANCH }}
-          sls-tag: ${{ steps.version-strategy.outputs.SLS_TAG }}
+
+      # Bake the signed+encrypted premium plugins into the one image. Skipped
+      # when PLUGINS_REPO is unset (base-only image). The private plugin repo
+      # lives in a repo variable, never in this file.
+      - name: Bake premium plugins
+        if: vars.PLUGINS_REPO != ''
+        env:
+          GH_TOKEN: ${{ secrets.PLUGINS_TOKEN }}
+          PLUGINS_REPO: ${{ vars.PLUGINS_REPO }}
+        run: |
+          set -euo pipefail
+          releases="$(gh api "/repos/$PLUGINS_REPO/releases?per_page=100")"
+          # Prefer the newest STABLE release; only fall back to a prerelease when
+          # no stable one exists yet (mark betas with --prerelease). Drafts are
+          # excluded — they carry no downloadable assets by tag.
+          ref="$(printf '%s' "$releases" | jq -r \
+            'map(select(.draft==false and (.prerelease | not))) | sort_by(.created_at) | reverse | .[0].tag_name // ""')"
+          if [ -z "$ref" ]; then
+            ref="$(printf '%s' "$releases" | jq -r \
+              'map(select(.draft==false)) | sort_by(.created_at) | reverse | .[0].tag_name // ""')"
+          fi
+          if [ -z "$ref" ]; then
+            echo "::error::no plugins release found in $PLUGINS_REPO"
+            exit 1
+          fi
+          echo "resolved plugins release: $ref"
+          # Release assets, never run artifacts: artifacts expire (90 days), and
+          # re-running a plugins tag rotates the AEAD keys, so a run artifact
+          # would not be reproducible.
+          #
+          # .THIRD_PARTY_LICENSES.md rides along for plugins that static-link
+          # vendored code (e.g. ingest-rist -> librist); the Dockerfile relocates
+          # them to /usr/share/licenses. Harmless if a plugin ships none.
+          gh release download "$ref" -R "$PLUGINS_REPO" -D plugins-dist \
+            -p '*.enc' -p '*.sig' -p '*.desc.json' -p '*.THIRD_PARTY_LICENSES.md'
+          echo "baked $(find plugins-dist -name '*.enc' | wc -l) plugin(s) from $ref"
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: srt=srt
+          platforms: linux/amd64
           push: true
+          build-args: |
+            RELAY_VERSION=${{ steps.version.outputs.version }}
+            RELAY_OFFICIAL=ON
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

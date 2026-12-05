@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Publish with ...
+        2. Play with ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Relay version
+      description: The image tag, or the version in the startup log.
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocols involved
+      multiple: true
+      options: [SRT ingest, SRTLA ingest, SRT egress, RTMP, RIST, Management API, Stats, Installer]
+  - type: input
+    id: encoder
+    attributes:
+      label: Encoder or player
+      description: For example the app or hardware encoder and its version.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `./relay.sh logs relay` around the problem. Remove keys and hostnames.
+      render: text

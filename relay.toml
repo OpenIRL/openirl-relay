@@ -1,0 +1,91 @@
+# OpenIRL Relay — default container configuration
+
+[server]
+worker_threads = 2
+ring_capacity_ms = 3000
+publisher_exit_delay_s = 10
+idle_timeout_s = 15
+
+[server.srt]
+ingest_port = 4000
+egress_port = 4001
+backlog = 100
+latency_min_ms = 200
+latency_max_ms = 5000
+# Drop an SRT/SRTLA publisher that delivers no media for this long, so a
+# stalled sender (keepalives only) does not block the key for a reconnect.
+# 0 = off (the connection then only ends when libsrt sees the peer gone).
+ingest_idle_timeout_s = 10
+
+[server.srtla]
+ingest_port = 5000
+enabled = true
+
+[api]                # MANAGEMENT listener — control plane, never expose
+# In the compose stacks the container port 8081 is deliberately NOT published;
+# the UI reaches it service-to-service over the internal network. On a bare
+# host, change this to "127.0.0.1" (or the internal interface).
+bind = "0.0.0.0"
+port = 8081
+# Applies to FAILED auth attempts only (brute-force brake); successfully
+# authenticated requests are never throttled. 0 = off.
+rate_limit = 30
+
+[public]             # PUBLIC listener — safe to expose
+                     # (/health lives on the management listener, auth-exempt)
+bind = "0.0.0.0"
+port = 8080
+rate_limit = 300     # per caller/min; behind the proxy keyed by X-Forwarded-For. 0 = off.
+
+[database]
+path = "/var/lib/relay/relay.db"
+
+[license]
+# credential = "/etc/relay/license.json"   # or RELAY_LICENSE_FILE / RELAY_LICENSE
+
+[plugins]
+dir = "/usr/lib/relay/plugins"
+
+# Anything under [plugins.<name>] is forwarded to that plugin verbatim; the
+# relay does not validate it. The values below are the built-in defaults,
+# listed so the knobs are discoverable — commented out, so a plugin stays in
+# charge of its own defaults.
+# NOTE: this view is shared by every loaded plugin, so do not put a secret in
+# one plugin's section that the others must not see.
+
+# RIST ingest (openirl.ingest.rist)
+[plugins.ingest_rist]
+# The plugin advertises its bound port to the UI; keep it matching the
+# published container port.
+port = 1968
+# profile = "main"                # main | simple
+# flow_idle_timeout_s = 5
+# Receiver recovery buffer. librist scales within [min,max] as 7*RTT; the floor
+# is the operative value on a short hop. Keep the floor at or below what the
+# SENDER holds (a stock librist sender advertises 1100 ms) — above that,
+# librist logs "Sender max buffer ... smaller than min buffer" and stops
+# capping the receiver, which only adds latency. Raise both sides together:
+# rist://host:1968?cname=<key>&buffer=4000
+# buffer_min_ms = 1000
+# buffer_max_ms = 5000
+# Peer session timeout; 0 follows flow_idle_timeout_s. Never leave this at
+# librist's own default — that path uses 250 ms and drops a publisher on any
+# quarter-second hiccup.
+# session_timeout_ms = 0
+
+# RTMP ingest (openirl.ingest.rtmp) — 1935, the port encoders assume when the
+# URL carries none: rtmp://host/live/<publish-key>
+[plugins.ingest_rtmp]
+port = 1935
+# idle_timeout_s = 10
+
+# RTMP egress (openirl.egress.rtmp) — its own port, like SRT ingest/egress:
+# rtmp://host:1936/<play-key>
+[plugins.egress_rtmp]
+port = 1936
+# chunk_size = 4096
+# send_timeout_ms = 5000
+
+[log]
+level = "info"
+file = "/dev/stdout"

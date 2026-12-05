@@ -1,0 +1,109 @@
+#include "core/stream.hpp"
+
+namespace relay::core {
+
+// ---- Consumer ---------------------------------------------------------------
+
+Consumer::Consumer(std::shared_ptr<Stream> stream, std::uint64_t start_offset,
+                   std::string egress_key)
+    : stream_(std::move(stream)), cursor_(start_offset), egress_key_(std::move(egress_key)) {
+    stream_->consumer_count_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard lock(stream_->mutex_);
+    stream_->consumers_.insert(this);
+}
+
+Consumer::~Consumer() {
+    stream_->consumer_count_.fetch_sub(1, std::memory_order_relaxed);
+    std::lock_guard lock(stream_->mutex_);
+    stream_->consumers_.erase(this);
+    stream_->last_activity_ = util::mono_now();
+}
+
+std::optional<media::MediaUnit> Consumer::next(std::chrono::milliseconds timeout) {
+    if (revoked()) return std::nullopt;
+    auto r = stream_->ring_.read_from(cursor_, timeout);
+    if (!r) return std::nullopt;
+    if (r->lagged) lag_events_.fetch_add(1, std::memory_order_relaxed);
+    cursor_ = r->unit.offset + 1;
+    return std::move(r->unit);
+}
+
+bool Consumer::ended() const { return revoked() || stream_->ring_.closed(); }
+
+// ---- Stream -----------------------------------------------------------------
+
+Stream::Stream(std::string ingest_key, int ring_capacity_ms)
+    : ingest_key_(std::move(ingest_key)), ring_(ring_capacity_ms) {
+    last_activity_ = util::mono_now();
+}
+
+bool Stream::attach_producer(const std::string& description) {
+    bool expected = false;
+    if (!producer_attached_.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+        return false;
+    std::lock_guard lock(mutex_);
+    producer_description_ = description;
+    producer_left_at_.reset();
+    last_activity_ = util::mono_now();
+    return true;
+}
+
+bool Stream::detach_producer() {
+    if (!producer_attached_.exchange(false, std::memory_order_acq_rel)) return false;
+    std::lock_guard lock(mutex_);
+    stats_.reset();
+    producer_left_at_ = util::mono_now();
+    last_activity_ = util::mono_now();
+    return true;
+}
+
+void Stream::push(std::shared_ptr<const std::vector<std::uint8_t>> payload) {
+    ring_.push(std::move(payload));
+}
+
+std::unique_ptr<Consumer> Stream::open_consumer(std::string egress_key) {
+    {
+        std::lock_guard lock(mutex_);
+        last_activity_ = util::mono_now();
+    }
+    // Live join: start at the newest data, not the buffer tail.
+    return std::make_unique<Consumer>(shared_from_this(), ring_.next_offset(),
+                                      std::move(egress_key));
+}
+
+int Stream::revoke_consumers(const std::string& egress_key) {
+    int revoked = 0;
+    std::lock_guard lock(mutex_);
+    for (Consumer* c : consumers_) {
+        if (c->egress_key() != egress_key) continue;
+        c->revoke();
+        ++revoked;
+    }
+    return revoked;
+}
+
+void Stream::update_publisher_stats(const PublisherStats& s) {
+    std::lock_guard lock(mutex_);
+    stats_ = s;
+    last_activity_ = util::mono_now();
+}
+
+std::optional<PublisherStats> Stream::publisher_stats() const {
+    std::lock_guard lock(mutex_);
+    if (!producer_attached_.load(std::memory_order_acquire)) return std::nullopt;
+    return stats_;
+}
+
+util::MonoTime Stream::last_activity() const {
+    std::lock_guard lock(mutex_);
+    return last_activity_;
+}
+
+std::optional<util::MonoTime> Stream::producer_left_at() const {
+    std::lock_guard lock(mutex_);
+    return producer_left_at_;
+}
+
+void Stream::shutdown() { ring_.close(); }
+
+} // namespace relay::core

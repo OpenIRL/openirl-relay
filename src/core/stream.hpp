@@ -1,0 +1,104 @@
+// One live media flow: 1 producer, N consumers, one shared ring.
+// Thread-safety: all public methods are safe to call from adapter and API
+// threads.
+#pragma once
+
+#include "core/stats.hpp"
+#include "media/ring_buffer.hpp"
+#include "util/time.hpp"
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+
+namespace relay::core {
+
+class Stream;
+
+// One egress consumer's read cursor + lag accounting.
+class Consumer {
+public:
+    Consumer(std::shared_ptr<Stream> stream, std::uint64_t start_offset,
+             std::string egress_key);
+    ~Consumer();
+
+    Consumer(const Consumer&) = delete;
+    Consumer& operator=(const Consumer&) = delete;
+
+    // Next media unit at/after the cursor. nullopt on timeout; when the
+    // producer is gone for good, `ended()` turns true and nullopt is final.
+    std::optional<media::MediaUnit> next(std::chrono::milliseconds timeout);
+
+    bool ended() const;
+    std::uint64_t lag_events() const { return lag_events_.load(std::memory_order_relaxed); }
+
+    const std::string& egress_key() const { return egress_key_; }
+    // Key withdrawn while connected: next() yields nothing and ended() is true.
+    void revoke() { revoked_.store(true, std::memory_order_release); }
+    bool revoked() const { return revoked_.load(std::memory_order_acquire); }
+
+private:
+    std::shared_ptr<Stream> stream_;
+    std::uint64_t cursor_;
+    const std::string egress_key_;
+    std::atomic<bool> revoked_{false};
+    std::atomic<std::uint64_t> lag_events_{0};
+};
+
+class Stream : public std::enable_shared_from_this<Stream> {
+public:
+    Stream(std::string ingest_key, int ring_capacity_ms);
+
+    const std::string& ingest_key() const { return ingest_key_; }
+
+    // --- producer side (one publisher) ---
+    // Returns false if a producer is already attached (one publisher per
+    // stream, no takeover in v1).
+    bool attach_producer(const std::string& description);
+    // False when no producer was attached (already detached/kicked).
+    bool detach_producer();
+    bool has_producer() const { return producer_attached_.load(std::memory_order_acquire); }
+
+    void push(std::shared_ptr<const std::vector<std::uint8_t>> payload);
+
+    // --- consumer side ---
+    std::unique_ptr<Consumer> open_consumer(std::string egress_key = "");
+    int consumer_count() const { return consumer_count_.load(std::memory_order_relaxed); }
+
+    // Revoke live consumers holding this egress key. Returns the number hit.
+    int revoke_consumers(const std::string& egress_key);
+
+    // --- stats ---
+    void update_publisher_stats(const PublisherStats& s);
+    std::optional<PublisherStats> publisher_stats() const; // nullopt when not live
+
+    // --- lifecycle bookkeeping (used by the registry janitor) ---
+    util::MonoTime last_activity() const;
+    std::optional<util::MonoTime> producer_left_at() const;
+
+    // Final teardown: close the ring so consumers drain and end.
+    void shutdown();
+
+    media::RingBuffer& ring() { return ring_; }
+
+private:
+    friend class Consumer;
+
+    const std::string ingest_key_;
+    media::RingBuffer ring_;
+
+    std::atomic<bool> producer_attached_{false};
+    std::atomic<int> consumer_count_{0};
+
+    mutable std::mutex mutex_;
+    std::set<Consumer*> consumers_; // live cursors, for key revocation
+    std::string producer_description_;
+    std::optional<PublisherStats> stats_;
+    util::MonoTime last_activity_;
+    std::optional<util::MonoTime> producer_left_at_;
+};
+
+} // namespace relay::core

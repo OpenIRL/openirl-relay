@@ -1,0 +1,545 @@
+#include "plugin/host_api.hpp"
+
+#include "util/log.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace relay::plugin {
+
+HostApiBridge* HostApiBridge::instance_ = nullptr;
+
+namespace {
+
+// The plugin whose init() runs on this thread; empty outside of one.
+thread_local std::string t_initializing_plugin;
+// The library of that plugin; captured by every wrapper created meanwhile.
+thread_local std::shared_ptr<void> t_initializing_library;
+
+// Opaque C handles.
+struct StreamWrapper {
+    std::shared_ptr<core::Stream> stream;
+    bool producer = false;  // release detaches the producer
+    std::string egress_key; // consumers only; carried to open_consumer()
+};
+
+struct ConsumerWrapper {
+    std::unique_ptr<core::Consumer> consumer;
+    std::vector<std::uint8_t> pending; // remainder of a unit larger than the buffer
+    std::size_t pending_off = 0;
+};
+
+int deny_code(core::DenyReason r) {
+    switch (r) {
+        case core::DenyReason::kNotFound: return RELAY_DENY_NOT_FOUND;
+        case core::DenyReason::kNotAuthorized: return RELAY_DENY_NOT_AUTHORIZED;
+        case core::DenyReason::kNotLive: return RELAY_DENY_NOT_LIVE;
+        case core::DenyReason::kAlreadyActive: return RELAY_DENY_ALREADY_ACTIVE;
+    }
+    return RELAY_DENY_NOT_FOUND;
+}
+
+// Adapter wrappers around plugin vtables. The plugin owns the listener
+// machinery; the engine owns lifecycle.
+class VtIngestAdapter : public core::IngestAdapter {
+public:
+    // Destroyed last: keeps the plugin's code mapped until destroy() returns.
+    const std::shared_ptr<void> library_ = t_initializing_library;
+
+    VtIngestAdapter(std::string id, RelayIngestVtable vt) : id_(std::move(id)), vt_(vt) {}
+    ~VtIngestAdapter() override {
+        if (self_ && vt_.destroy) vt_.destroy(self_);
+    }
+    std::string protocol_id() const override { return id_; }
+    void start() override {
+        self_ = vt_.create ? vt_.create() : nullptr;
+        if (!self_ || (vt_.start && vt_.start(self_) != 0))
+            throw std::runtime_error("plugin ingest adapter '" + id_ + "' failed to start");
+    }
+    void stop() override {
+        if (self_ && vt_.stop) vt_.stop(self_);
+    }
+
+private:
+    std::string id_;
+    RelayIngestVtable vt_;
+    void* self_ = nullptr;
+};
+
+class VtEgressAdapter : public core::EgressAdapter {
+public:
+    // Destroyed last: keeps the plugin's code mapped until destroy() returns.
+    const std::shared_ptr<void> library_ = t_initializing_library;
+
+    VtEgressAdapter(std::string id, RelayEgressVtable vt) : id_(std::move(id)), vt_(vt) {}
+    ~VtEgressAdapter() override {
+        if (self_ && vt_.destroy) vt_.destroy(self_);
+    }
+    std::string protocol_id() const override { return id_; }
+    void start() override {
+        self_ = vt_.create ? vt_.create() : nullptr;
+        if (!self_ || (vt_.start && vt_.start(self_) != 0))
+            throw std::runtime_error("plugin egress adapter '" + id_ + "' failed to start");
+    }
+    void stop() override {
+        if (self_ && vt_.stop) vt_.stop(self_);
+    }
+
+private:
+    std::string id_;
+    RelayEgressVtable vt_;
+    void* self_ = nullptr;
+};
+
+class VtAuthorizer : public core::Authorizer {
+public:
+    // Destroyed last: keeps the plugin's code mapped until destroy() returns.
+    const std::shared_ptr<void> library_ = t_initializing_library;
+
+    explicit VtAuthorizer(RelayAuthorizerVtable vt) : vt_(vt) {
+        self_ = vt_.create ? vt_.create() : nullptr;
+    }
+    ~VtAuthorizer() override {
+        if (self_ && vt_.destroy) vt_.destroy(self_);
+    }
+
+    core::IngestAuth authorize_ingest(const std::string& key) override {
+        char buf[513] = {0};
+        const int rc = vt_.authorize_ingest
+                           ? vt_.authorize_ingest(self_, key.c_str(), buf, sizeof(buf))
+                           : RELAY_DENY_NOT_FOUND;
+        if (rc != 0) return {false, from_code(rc), {}};
+        buf[sizeof(buf) - 1] = '\0';
+        return {true, core::DenyReason::kNotFound, buf};
+    }
+    core::EgressAuth authorize_egress(const std::string& key) override {
+        char buf[513] = {0};
+        const int rc = vt_.authorize_egress
+                           ? vt_.authorize_egress(self_, key.c_str(), buf, sizeof(buf))
+                           : RELAY_DENY_NOT_FOUND;
+        if (rc != 0) return {false, from_code(rc), {}};
+        buf[sizeof(buf) - 1] = '\0';
+        return {true, core::DenyReason::kNotFound, buf};
+    }
+    void on_stream_started(const std::string& ingest_key) override {
+        if (vt_.on_stream_started) vt_.on_stream_started(self_, ingest_key.c_str());
+    }
+    void on_stream_stopped(const std::string& ingest_key) override {
+        if (vt_.on_stream_stopped) vt_.on_stream_stopped(self_, ingest_key.c_str());
+    }
+    bool owns_mappings_externally() const override { return true; }
+
+private:
+    static core::DenyReason from_code(int rc) {
+        switch (rc) {
+            case RELAY_DENY_NOT_AUTHORIZED: return core::DenyReason::kNotAuthorized;
+            case RELAY_DENY_NOT_LIVE: return core::DenyReason::kNotLive;
+            case RELAY_DENY_ALREADY_ACTIVE: return core::DenyReason::kAlreadyActive;
+            default: return core::DenyReason::kNotFound;
+        }
+    }
+
+    RelayAuthorizerVtable vt_;
+    void* self_ = nullptr;
+};
+
+} // namespace
+
+std::shared_ptr<core::IngestAdapter> wrap_ingest_vtable(const std::string& protocol_id,
+                                                        const RelayIngestVtable& vt) {
+    return std::make_shared<VtIngestAdapter>(protocol_id, vt);
+}
+std::shared_ptr<core::EgressAdapter> wrap_egress_vtable(const std::string& protocol_id,
+                                                        const RelayEgressVtable& vt) {
+    return std::make_shared<VtEgressAdapter>(protocol_id, vt);
+}
+std::shared_ptr<core::Authorizer> wrap_authorizer_vtable(const RelayAuthorizerVtable& vt) {
+    return std::make_shared<VtAuthorizer>(vt);
+}
+
+namespace {
+
+// Observer wrapper around a plugin vtable. Owns the plugin's self
+// pointer for its lifetime; every callback is optional.
+class VtObserver : public core::StreamObserver {
+public:
+    // Destroyed last: keeps the plugin's code mapped until destroy() returns.
+    const std::shared_ptr<void> library_ = t_initializing_library;
+
+    explicit VtObserver(RelayObserverVtable vt) : vt_(vt) {
+        self_ = vt_.create ? vt_.create() : nullptr;
+    }
+    ~VtObserver() override {
+        if (self_ && vt_.destroy) vt_.destroy(self_);
+    }
+
+    void on_stream_started(const std::string& ingest_key) override {
+        if (vt_.on_stream_started) vt_.on_stream_started(self_, ingest_key.c_str());
+    }
+    void on_stream_stopped(const std::string& ingest_key) override {
+        if (vt_.on_stream_stopped) vt_.on_stream_stopped(self_, ingest_key.c_str());
+    }
+    void on_stats_sample(const core::StatsSample& s) override {
+        if (!vt_.on_stats_sample) return;
+        RelayStatsSample c{};
+        c.ingest_key = s.ingest_key.c_str();
+        c.bitrate_kbps = s.bitrate_kbps;
+        c.throughput_kbps = s.throughput_kbps;
+        c.rtt_ms = s.rtt_ms;
+        c.dropped_pkts = s.dropped_pkts;
+        c.uptime_s = s.uptime_s;
+        c.consumer_count = s.consumer_count;
+        c.peers_json = s.peers_json ? s.peers_json->c_str() : nullptr;
+        vt_.on_stats_sample(self_, &c);
+    }
+    void on_admin_action(const std::string& actor, const std::string& action,
+                         const std::string& detail) override {
+        if (vt_.on_admin_action)
+            vt_.on_admin_action(self_, actor.c_str(), action.c_str(), detail.c_str());
+    }
+
+private:
+    RelayObserverVtable vt_;
+    void* self_ = nullptr;
+};
+
+// Route wrapper: turns a plugin RelayApiRouteVtable into a core::ApiRouteHandler.
+// The vtable self is shared so the handler std::function can outlive this call.
+core::ApiRouteHandler wrap_api_route(const RelayApiRouteVtable& vt) {
+    struct Impl {
+        std::shared_ptr<void> library = t_initializing_library;
+        RelayApiRouteVtable vt;
+        void* self;
+        ~Impl() {
+            if (self && vt.destroy) vt.destroy(self);
+        }
+    };
+    auto impl = std::make_shared<Impl>();
+    impl->vt = vt;
+    impl->self = vt.create ? vt.create() : nullptr;
+
+    return [impl](const core::ApiRequest& req) -> core::ApiResponse {
+        core::ApiResponse resp;
+        if (!impl->vt.handle) {
+            resp.status = 500;
+            return resp;
+        }
+        RelayApiRequest c{};
+        c.method = req.method.c_str();
+        c.path = req.path.c_str();
+        c.query = req.query.c_str();
+        c.params_json = req.params_json.c_str();
+        c.body = req.body.c_str();
+        c.body_len = req.body.size();
+
+        // Response is delivered through a one-shot writer; the host copies.
+        struct Sink {
+            core::ApiResponse* out;
+            bool written = false;
+        } sink{&resp, false};
+        auto writer = [](void* token, int status, const char* content_type,
+                         const char* body, size_t body_len) {
+            auto* s = static_cast<Sink*>(token);
+            s->out->status = status;
+            if (content_type && *content_type) s->out->content_type = content_type;
+            s->out->body.assign(body ? body : "", body ? body_len : 0);
+            s->written = true;
+        };
+        impl->vt.handle(impl->self, &c, writer, &sink);
+        if (!sink.written) resp.status = 500;
+        return resp;
+    };
+}
+
+} // namespace
+
+PluginInitScope::PluginInitScope(std::string plugin_id, std::shared_ptr<void> library)
+    : previous_(std::move(t_initializing_plugin)),
+      previous_library_(std::move(t_initializing_library)) {
+    t_initializing_plugin = std::move(plugin_id);
+    t_initializing_library = std::move(library);
+}
+
+PluginInitScope::~PluginInitScope() {
+    t_initializing_plugin = std::move(previous_);
+    t_initializing_library = std::move(previous_library_);
+}
+
+const std::string& initializing_plugin() { return t_initializing_plugin; }
+
+std::shared_ptr<core::StreamObserver> wrap_observer_vtable(const RelayObserverVtable& vt) {
+    return std::make_shared<VtObserver>(vt);
+}
+
+namespace {
+
+// Admission filter wrapper (feature-access-control). Owns the plugin self.
+class VtAdmission : public core::AdmissionFilter {
+public:
+    // Destroyed last: keeps the plugin's code mapped until destroy() returns.
+    const std::shared_ptr<void> library_ = t_initializing_library;
+
+    explicit VtAdmission(RelayAdmissionVtable vt) : vt_(vt) {
+        self_ = vt_.create ? vt_.create() : nullptr;
+    }
+    ~VtAdmission() override {
+        if (self_ && vt_.destroy) vt_.destroy(self_);
+    }
+    bool admit(const std::string& direction, const std::string& key,
+               const std::string& remote_addr) override {
+        if (!vt_.admit) return true;
+        return vt_.admit(self_, direction.c_str(), key.c_str(), remote_addr.c_str()) == 0;
+    }
+
+private:
+    RelayAdmissionVtable vt_;
+    void* self_ = nullptr;
+};
+
+} // namespace
+
+std::shared_ptr<core::AdmissionFilter> wrap_admission_vtable(const RelayAdmissionVtable& vt) {
+    return std::make_shared<VtAdmission>(vt);
+}
+
+// ---- C trampolines ----------------------------------------------------------
+
+struct HostApiTrampolines {
+    static HostApiBridge& self() { return *HostApiBridge::instance_; }
+
+    static void log_fn(int level, const char* component, const char* msg) {
+        auto logger = log::for_component(component ? component : "plugin");
+        switch (level) {
+            case RELAY_LOG_ERROR: logger->error("{}", msg ? msg : ""); break;
+            case RELAY_LOG_WARN: logger->warn("{}", msg ? msg : ""); break;
+            case RELAY_LOG_DEBUG: logger->debug("{}", msg ? msg : ""); break;
+            default: logger->info("{}", msg ? msg : ""); break;
+        }
+    }
+
+    static const char* config_get(const char* key) {
+        if (!key) return nullptr;
+        thread_local std::string value;
+        const auto& cfg = self().config_;
+        auto it = cfg.find(key);
+        if (it == cfg.end()) return nullptr;
+        value = it->second;
+        return value.c_str();
+    }
+
+    static int register_ingest(const char* protocol_id, const RelayIngestVtable* vt) {
+        if (!protocol_id || !vt || !self().callbacks_.on_register_ingest) return -1;
+        self().callbacks_.on_register_ingest(protocol_id, wrap_ingest_vtable(protocol_id, *vt));
+        return 0;
+    }
+
+    static int register_egress(const char* protocol_id, const RelayEgressVtable* vt) {
+        if (!protocol_id || !vt || !self().callbacks_.on_register_egress) return -1;
+        self().callbacks_.on_register_egress(protocol_id, wrap_egress_vtable(protocol_id, *vt));
+        return 0;
+    }
+
+    static int register_authorizer(const RelayAuthorizerVtable* vt) {
+        if (!vt || !self().callbacks_.on_register_authorizer) return -1;
+        self().callbacks_.on_register_authorizer(wrap_authorizer_vtable(*vt));
+        return 0;
+    }
+
+    static int register_observer(const RelayObserverVtable* vt) {
+        if (!vt || !self().callbacks_.on_register_observer) return -1;
+        self().callbacks_.on_register_observer(wrap_observer_vtable(*vt));
+        return 0;
+    }
+
+    static int register_api_route(const char* method, const char* pattern,
+                                  const RelayApiRouteVtable* vt) {
+        if (!method || !pattern || !vt || !self().callbacks_.on_register_api_route)
+            return -1;
+        // A route lives in the namespace of the plugin that registers it, and
+        // only init() tells us which plugin that is.
+        if (t_initializing_plugin.empty()) {
+            log::for_component("plugin")->error(
+                "register_api_route {} {}: only valid during plugin init()", method, pattern);
+            return -1;
+        }
+        return self().callbacks_.on_register_api_route(t_initializing_plugin, method, pattern,
+                                                       wrap_api_route(*vt))
+                   ? 0
+                   : -1;
+    }
+
+    static int register_admission_filter(const RelayAdmissionVtable* vt) {
+        if (!vt || !self().callbacks_.on_register_admission_filter) return -1;
+        self().callbacks_.on_register_admission_filter(wrap_admission_vtable(*vt));
+        return 0;
+    }
+
+    static int kick_stream(const char* ingest_key) {
+        if (!ingest_key) return -1;
+        return self().registry_.kick_stream(ingest_key) ? 1 : 0;
+    }
+
+    static int advertise_endpoint(const RelayEndpoint* e) {
+        if (!e || !self().callbacks_.on_advertise_endpoint) return -1;
+        auto logger = log::for_component("plugin");
+        const std::string protocol = e->protocol_id ? e->protocol_id : "";
+        const std::string direction = e->direction ? e->direction : "";
+        const std::string url_template = e->url_template ? e->url_template : "";
+        if (protocol.empty() || (direction != "ingest" && direction != "egress")) {
+            logger->error("advertise_endpoint: invalid protocol '{}' / direction '{}'",
+                          protocol, direction);
+            return -1;
+        }
+        if (e->port < 1 || e->port > 65535) {
+            logger->error("advertise_endpoint {} {}: invalid port {}", direction, protocol,
+                          e->port);
+            return -1;
+        }
+        if (url_template.find("{key}") == std::string::npos) {
+            logger->error("advertise_endpoint {} {}: url_template '{}' lacks {{key}}", direction,
+                          protocol, url_template);
+            return -1;
+        }
+        self().callbacks_.on_advertise_endpoint(
+            {protocol, direction, e->port, url_template, e->description ? e->description : ""});
+        return 0;
+    }
+
+    static int authorize_ingest(const char* key, const char* description, RelayStream** out) {
+        if (!key || !out) return RELAY_DENY_NOT_FOUND;
+        auto result = self().registry_.acquire_ingest(key, description ? description : "plugin");
+        if (!result.stream) return deny_code(result.reason);
+        auto* w = new StreamWrapper{std::move(result.stream), true, ""};
+        *out = reinterpret_cast<RelayStream*>(w);
+        return 0;
+    }
+
+    static int stream_push(RelayStream* stream, const uint8_t* data, size_t len) {
+        if (!stream || !data || len == 0) return -1;
+        auto* w = reinterpret_cast<StreamWrapper*>(stream);
+        if (!w->producer) return -1;
+        // Kicked or mapping deleted; the plugin's read loop bails on the error.
+        if (!w->stream->has_producer()) return -1;
+        w->stream->push(std::make_shared<std::vector<std::uint8_t>>(data, data + len));
+        return 0;
+    }
+
+    static void stream_release(RelayStream* stream) {
+        if (!stream) return;
+        auto* w = reinterpret_cast<StreamWrapper*>(stream);
+        if (w->producer) self().registry_.release_ingest(w->stream);
+        delete w;
+    }
+
+    static void stream_update_stats(RelayStream* stream, const RelayPublisherStats* in) {
+        if (!stream || !in) return;
+        auto* w = reinterpret_cast<StreamWrapper*>(stream);
+        if (!w->producer) return; // consumers do not report publisher stats
+        core::PublisherStats s;
+        s.dropped_pkts = in->dropped_pkts;
+        s.buffer_ms = in->buffer_ms;
+        s.bitrate_kbps = in->bitrate_kbps;
+        s.throughput_kbps = in->throughput_kbps;
+        s.uptime_s = in->uptime_s;
+        // Negative means "omit", so the JSON matches what the protocol can
+        // actually report instead of claiming a 0.
+        if (in->rtt_ms >= 0.0) s.rtt_ms = in->rtt_ms;
+        if (in->latency_ms >= 0) s.latency_ms = in->latency_ms;
+        if (in->quality >= 0.0) s.quality = in->quality;
+        if (in->jitter_ms >= 0.0) s.jitter_ms = in->jitter_ms;
+        if (in->peers) {
+            s.peers.reserve(in->peer_count);
+            for (std::size_t i = 0; i < in->peer_count; ++i) {
+                const auto& p = in->peers[i];
+                core::PeerStats out;
+                out.connection_id = p.connection_id ? p.connection_id : "";
+                if (p.bitrate_kbps >= 0)
+                    out.bitrate_kbps = static_cast<std::uint32_t>(p.bitrate_kbps);
+                if (p.throughput_kbps >= 0)
+                    out.throughput_kbps = static_cast<std::uint32_t>(p.throughput_kbps);
+                if (p.rtt_ms >= 0.0) out.rtt_ms = p.rtt_ms;
+                if (p.jitter_ms >= 0.0) out.jitter_ms = p.jitter_ms;
+                if (p.uptime_s >= 0) out.uptime_s = static_cast<std::uint64_t>(p.uptime_s);
+                s.peers.push_back(std::move(out));
+            }
+        }
+        w->stream->update_publisher_stats(s);
+    }
+
+    static int authorize_egress(const char* key, RelayStream** out) {
+        if (!key || !out) return RELAY_DENY_NOT_FOUND;
+        auto result = self().registry_.acquire_egress(key);
+        if (!result.stream) return deny_code(result.reason);
+        auto* w = new StreamWrapper{std::move(result.stream), false, key};
+        *out = reinterpret_cast<RelayStream*>(w);
+        return 0;
+    }
+
+    static RelayConsumer* consumer_open(RelayStream* stream) {
+        if (!stream) return nullptr;
+        auto* w = reinterpret_cast<StreamWrapper*>(stream);
+        auto* c = new ConsumerWrapper{w->stream->open_consumer(w->egress_key), {}, 0};
+        return reinterpret_cast<RelayConsumer*>(c);
+    }
+
+    static int consumer_next(RelayConsumer* consumer, uint8_t* buf, size_t cap,
+                             int timeout_ms) {
+        if (!consumer || !buf || cap == 0) return -1;
+        auto* c = reinterpret_cast<ConsumerWrapper*>(consumer);
+        if (c->pending_off >= c->pending.size()) {
+            auto unit = c->consumer->next(std::chrono::milliseconds(timeout_ms));
+            if (!unit) return c->consumer->ended() ? -1 : 0;
+            c->pending.assign(unit->payload->begin(), unit->payload->end());
+            c->pending_off = 0;
+        }
+        const std::size_t n = std::min(cap, c->pending.size() - c->pending_off);
+        std::memcpy(buf, c->pending.data() + c->pending_off, n);
+        c->pending_off += n;
+        return static_cast<int>(n);
+    }
+
+    static void consumer_close(RelayConsumer* consumer) {
+        delete reinterpret_cast<ConsumerWrapper*>(consumer);
+    }
+
+    static uint64_t consumer_lag_events(RelayConsumer* consumer) {
+        if (!consumer) return 0;
+        return reinterpret_cast<ConsumerWrapper*>(consumer)->consumer->lag_events();
+    }
+};
+
+HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
+                             std::map<std::string, std::string> flat_config,
+                             Callbacks callbacks)
+    : registry_(registry), config_(std::move(flat_config)), callbacks_(std::move(callbacks)) {
+    instance_ = this;
+    api_.abi_version = RELAY_ABI_VERSION;
+    api_.log = &HostApiTrampolines::log_fn;
+    api_.config_get = &HostApiTrampolines::config_get;
+    api_.register_ingest = &HostApiTrampolines::register_ingest;
+    api_.register_egress = &HostApiTrampolines::register_egress;
+    api_.register_authorizer = &HostApiTrampolines::register_authorizer;
+    api_.authorize_ingest = &HostApiTrampolines::authorize_ingest;
+    api_.stream_push = &HostApiTrampolines::stream_push;
+    api_.stream_release = &HostApiTrampolines::stream_release;
+    api_.stream_update_stats = &HostApiTrampolines::stream_update_stats;
+    api_.authorize_egress = &HostApiTrampolines::authorize_egress;
+    api_.consumer_open = &HostApiTrampolines::consumer_open;
+    api_.consumer_next = &HostApiTrampolines::consumer_next;
+    api_.consumer_close = &HostApiTrampolines::consumer_close;
+    api_.register_observer = &HostApiTrampolines::register_observer;
+    api_.register_api_route = &HostApiTrampolines::register_api_route;
+    api_.register_admission_filter = &HostApiTrampolines::register_admission_filter;
+    api_.kick_stream = &HostApiTrampolines::kick_stream;
+    api_.advertise_endpoint = &HostApiTrampolines::advertise_endpoint;
+    api_.consumer_lag_events = &HostApiTrampolines::consumer_lag_events;
+}
+
+HostApiBridge::~HostApiBridge() {
+    if (instance_ == this) instance_ = nullptr;
+}
+
+} // namespace relay::plugin

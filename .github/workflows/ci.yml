@@ -1,0 +1,185 @@
+# CI: unit tests run NATIVELY on the runner — no Docker.
+# The image build is verified in a separate job (without pushing).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Build & unit tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            build_type: Release
+            sanitize: ""
+          - name: asan+ubsan
+            build_type: Debug
+            sanitize: "address;undefined"
+          - name: tsan
+            build_type: Debug
+            sanitize: "thread"
+          - name: coverage
+            build_type: Debug
+            sanitize: ""
+            coverage: "ON"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libssl-dev libsodium-dev libsqlite3-dev
+
+      - name: Resolve libsrt revision
+        id: srt
+        run: echo "sha=$(git -C srt rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache built libsrt
+        id: cache-srt
+        uses: actions/cache@v4
+        with:
+          path: /opt/srt
+          key: srt-${{ runner.os }}-${{ steps.srt.outputs.sha }}-${{ matrix.sanitize == 'thread' && 'tsan' || 'plain' }}
+
+      # TSan sees libsrt's atomics only when libsrt is instrumented too.
+      - name: Build patched libsrt
+        if: steps.cache-srt.outputs.cache-hit != 'true'
+        run: |
+          cmake -S srt -B build/srt -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.sanitize == 'thread' && 'RelWithDebInfo' || 'Release' }} \
+            -DCMAKE_C_FLAGS="${{ matrix.sanitize == 'thread' && '-fsanitize=thread' || '' }}" \
+            -DCMAKE_CXX_FLAGS="${{ matrix.sanitize == 'thread' && '-fsanitize=thread' || '' }}" \
+            -DCMAKE_SHARED_LINKER_FLAGS="${{ matrix.sanitize == 'thread' && '-fsanitize=thread' || '' }}" \
+            -DCMAKE_INSTALL_PREFIX=/opt/srt \
+            -DENABLE_APPS=OFF -DENABLE_UNITTESTS=OFF
+          cmake --build build/srt -j
+          sudo cmake --install build/srt
+
+      - name: Configure
+        run: |
+          PKG_CONFIG_PATH=/opt/srt/lib/pkgconfig:/opt/srt/lib64/pkgconfig \
+          cmake -S . -B build/relay -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DRELAY_WERROR=ON \
+            -DRELAY_BUILD_TESTS=ON \
+            -DRELAY_SANITIZE="${{ matrix.sanitize }}" \
+            -DRELAY_COVERAGE=${{ matrix.coverage || 'OFF' }} \
+            -DCMAKE_PREFIX_PATH=/opt/srt
+
+      # TSan cannot map its shadow memory with the runner's ASLR entropy.
+      - name: Lower ASLR entropy for TSan
+        if: matrix.sanitize == 'thread'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Build
+        run: cmake --build build/relay -j
+
+      - name: Test
+        run: ctest --test-dir build/relay --output-on-failure
+
+      # One process, shuffled and repeated: catches state leaking between
+      # tests, which ctest's one-process-per-test hides.
+      - name: Test (shuffled, repeated)
+        if: matrix.name != 'coverage'
+        run: build/relay/tests/relay_tests --gtest_shuffle --gtest_repeat=3 --gtest_brief=1
+
+      - name: Coverage report
+        if: matrix.name == 'coverage' && always()
+        run: |
+          pipx install gcovr==8.9
+          mkdir -p build/relay/coverage
+          gcovr --root . --object-directory build/relay --filter 'src/' \
+            --exclude-unreachable-branches --exclude-throw-branches --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
+            --json-summary build/relay/coverage.json --html-details build/relay/coverage/index.html
+          python3 .github/scripts/coverage_summary.py build/relay/coverage.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: matrix.name == 'coverage' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: build/relay/coverage/
+
+  migrate:
+    name: relay.sh migrate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sqlite3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends sqlite3
+      - name: Migrate an srtla-receiver database
+        run: ./scripts/test-migrate.sh
+
+  tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libssl-dev libsodium-dev libsqlite3-dev clang-tidy
+
+      - name: Build patched libsrt
+        run: |
+          cmake -S srt -B build/srt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/srt -DENABLE_APPS=OFF -DENABLE_UNITTESTS=OFF
+          cmake --build build/srt -j
+          sudo cmake --install build/srt
+
+      - name: Configure and build (compile database, fetched headers)
+        run: |
+          PKG_CONFIG_PATH=/opt/srt/lib/pkgconfig:/opt/srt/lib64/pkgconfig \
+          cmake -S . -B build/relay -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DRELAY_BUILD_TESTS=OFF -DCMAKE_PREFIX_PATH=/opt/srt -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/relay -j
+
+      # Hygiene report in the job summary; bugprone-* findings fail the job.
+      - name: clang-tidy
+        run: |
+          run-clang-tidy -p build/relay -quiet -j "$(nproc)" "$PWD/src/" > build/tidy.txt 2>&1 || true
+          grep -E 'warning:|error:' build/tidy.txt | sort -u > build/tidy-findings.txt || true
+          {
+            echo "## clang-tidy"
+            echo
+            echo "| Check | Findings |"
+            echo "|---|---:|"
+            grep -oE '\[[a-z0-9.,-]+\]$' build/tidy-findings.txt | sort | uniq -c | sort -rn \
+              | awk '{printf "| `%s` | %d |\n", $2, $1}'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -E '\[bugprone-|error:' build/tidy-findings.txt; then
+            echo "::error::clang-tidy bugprone findings or errors"
+            exit 1
+          fi
+
+  image:
+    name: Docker image builds (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: srt=srt
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

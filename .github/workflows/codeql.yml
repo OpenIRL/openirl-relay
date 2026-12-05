@@ -1,0 +1,55 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 4 * * 1'
+
+jobs:
+  analyze:
+    name: Analyze (C++)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libssl-dev libsodium-dev libsqlite3-dev
+
+      - name: Build patched libsrt
+        run: |
+          cmake -S srt -B build/srt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/srt -DENABLE_APPS=OFF -DENABLE_UNITTESTS=OFF
+          cmake --build build/srt -j
+          sudo cmake --install build/srt
+
+      - name: Configure
+        run: |
+          PKG_CONFIG_PATH=/opt/srt/lib/pkgconfig:/opt/srt/lib64/pkgconfig \
+          cmake -S . -B build/relay -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRELAY_BUILD_TESTS=OFF -DCMAKE_PREFIX_PATH=/opt/srt
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-and-quality
+
+      - name: Build
+        run: cmake --build build/relay -j
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:c-cpp

@@ -1,3 +1,33 @@
-./data/
-.apikey
-.env
+# Build output
+/build/
+cmake-build-*/
+/install/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+CPack*.cmake
+compile_commands.json
+
+# IDE
+.idea/
+.vs/
+*.iml
+
+# OS
+.DS_Store
+
+# Editor/temp
+*.swp
+*~
+
+# Local plugin dev (never commit)
+/.env
+/license.json
+
+# Production secrets written by relay.sh (never commit)
+/.env.prod
+/plugins-dist/*
+!/plugins-dist/.gitkeep

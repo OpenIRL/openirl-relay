@@ -1,0 +1,34 @@
+// Generated from src/build_info.hpp.in — product identity + vendor trust root.
+// A vendor key rotation is a single-point change here.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace relay::build_info {
+
+inline constexpr std::string_view kProductName = "OpenIRL Relay";
+inline constexpr std::string_view kVersion     = "@RELAY_VERSION@";
+
+// The vendor activation endpoint the relay POSTs to for leases.
+// Baked in like the trust root — one vendor-hosted endpoint for every relay,
+// so it is NOT carried per-credential and there is no runtime override (that
+// would be a swap vector). Overridable only at configure time for dev/test.
+inline constexpr std::string_view kActivationUrl = "@RELAY_ACTIVATION_URL@";
+
+// False when RELAY_VENDOR_PUBKEYS overrode the committed trust root.
+inline constexpr bool kOfficialBuild = @RELAY_OFFICIAL_BUILD@;
+
+// A trusted vendor Ed25519 public key (32 bytes) plus its key id ("kid").
+struct VendorKey {
+    std::string_view kid;
+    std::array<std::uint8_t, 32> key;
+};
+
+// Trusted vendor public keys, injected at configure time (see CMakeLists).
+inline constexpr std::array<VendorKey, @RELAY_VENDOR_KEY_COUNT@> kVendorKeys{{
+@RELAY_VENDOR_KEYS_INIT@
+}};
+
+} // namespace relay::build_info
