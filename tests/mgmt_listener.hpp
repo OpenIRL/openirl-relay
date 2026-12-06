@@ -39,7 +39,11 @@ struct MgmtListener {
                                       nullptr,
                                       [] { return relay::core::EndpointsInfo{}; },
                                       std::chrono::steady_clock::now()};
-    relay::api::PluginRouter plugins;
+    relay::api::PluginRouter plugins{[this](std::int64_t id) -> std::optional<std::string> {
+        const auto mapping = ids->get_by_id(id);
+        if (!mapping) return std::nullopt;
+        return mapping->ingest_key;
+    }};
     std::unique_ptr<relay::api::HttpServer> server;
 
     MgmtListener() {

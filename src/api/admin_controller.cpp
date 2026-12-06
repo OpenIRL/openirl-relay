@@ -29,18 +29,6 @@ json mapping_json(const ids::Mapping& m, core::StreamRegistry& registry) {
     };
 }
 
-// /api/v1/streams/<id>: decimal stream id. Keys are credentials and never
-// address a stream in a path, so anything else is an unknown stream.
-std::optional<std::int64_t> parse_stream_id(const std::string& text) {
-    if (text.empty() || text.size() > 18) return std::nullopt;
-    if (!std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; }))
-        return std::nullopt;
-    std::int64_t id = 0;
-    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), id);
-    if (ec != std::errc{} || end != text.data() + text.size() || id <= 0) return std::nullopt;
-    return id;
-}
-
 std::optional<std::string> opt_iso(const std::optional<std::time_t>& t) {
     if (!t) return std::nullopt;
     return util::iso8601_from_time(*t);
@@ -75,7 +63,7 @@ void AdminController::audit(const std::string& action, const std::string& detail
 }
 
 std::optional<ids::Mapping> AdminController::find_stream(const std::string& id) const {
-    const auto parsed = parse_stream_id(id);
+    const auto parsed = ids::parse_stream_id(id);
     if (!parsed) return std::nullopt;
     return ids_.get_by_id(*parsed);
 }

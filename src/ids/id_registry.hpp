@@ -66,6 +66,10 @@ private:
     std::map<std::int64_t, std::string> id_to_ingest_;
 };
 
+// A stream id as it appears in a path: decimal, positive, no sign, no leading
+// zero. nullopt for anything else (a key, garbage, overflow).
+std::optional<std::int64_t> parse_stream_id(const std::string& text);
+
 // Key generation helpers (also used by tests).
 std::string generate_ingest_key(); // "live_<hex32>"
 std::string generate_egress_key(); // "play_<hex32>"

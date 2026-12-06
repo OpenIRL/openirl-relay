@@ -9,6 +9,16 @@
 
 namespace relay::ids {
 
+std::optional<std::int64_t> parse_stream_id(const std::string& text) {
+    if (text.empty() || text.size() > 18 || text[0] == '0') return std::nullopt;
+    std::int64_t id = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        id = id * 10 + (c - '0');
+    }
+    return id;
+}
+
 std::string generate_ingest_key() { return "live_" + util::uuid4_hex32(); }
 std::string generate_egress_key() { return "play_" + util::uuid4_hex32(); }
 

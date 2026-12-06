@@ -1,6 +1,7 @@
 #include "api/plugin_routes.hpp"
 
 #include "api/http_server.hpp"
+#include "ids/id_registry.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -12,6 +13,8 @@ namespace relay::api {
 namespace {
 
 constexpr const char* kNamespace = "/api/v1/plugins/";
+constexpr const char* kStreamIdParam = "stream_id";
+constexpr const char* kIngestKeyParam = "ingest_key";
 
 bool is_alnum(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; }
 
@@ -68,6 +71,13 @@ std::optional<CompiledPluginRoute> compile_plugin_route(const std::string& patte
             const bool greedy = segment.back() == '+';
             const std::string name = segment.substr(1, segment.size() - (greedy ? 2 : 1));
             if (!is_param_name(name)) return fail("invalid parameter '" + segment + "'");
+            if (name == kIngestKeyParam)
+                return fail("'" + segment + "': address a stream by its id with :" +
+                            kStreamIdParam + "; the host passes the plugin its ingest_key");
+            if (name == kStreamIdParam) {
+                if (greedy) return fail("':stream_id' is one segment, not ':stream_id+'");
+                out.stream = true;
+            }
             if (std::find(out.params.begin(), out.params.end(), name) != out.params.end())
                 return fail("duplicate parameter '" + name + "'");
             if (greedy && !last)
@@ -137,6 +147,7 @@ bool PluginRouter::add(const std::string& plugin_id, const std::string& method,
     route->pattern = pattern;
     route->regex = std::regex(compiled->regex);
     route->params = compiled->params;
+    route->stream = compiled->stream;
     route->handler = std::move(handler);
 
     std::lock_guard lock(mutex_);
@@ -183,6 +194,17 @@ void PluginRouter::dispatch(const httplib::Request& req, httplib::Response& res)
         nlohmann::json params = nlohmann::json::object();
         for (std::size_t i = 0; i < route->params.size(); ++i)
             params[route->params[i]] = match[i + 1].str();
+        if (route->stream) {
+            // The plugin only ever sees streams that exist, with their key.
+            const auto id = ids::parse_stream_id(params[kStreamIdParam].get<std::string>());
+            const auto key = id && streams_ ? streams_(*id) : std::nullopt;
+            if (!key) {
+                res.status = 404;
+                res.set_content(error_body("not_found", "unknown stream"), "application/json");
+                return;
+            }
+            params[kIngestKeyParam] = *key;
+        }
         areq.params_json = params.dump();
 
         const core::ApiResponse aresp = route->handler(areq);

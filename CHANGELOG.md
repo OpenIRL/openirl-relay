@@ -16,6 +16,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   proxy and access logs. A key in the path now answers `404 not_found`.
 - Stream ids are never reused: an existing database is upgraded on start, and
   every stream keeps its id.
+- **Breaking:** plugin routes address a stream by its id as well. A pattern
+  takes `:stream_id`; the host resolves it, passes the plugin `stream_id` and
+  `ingest_key`, and answers an unknown id with 404. Patterns that capture
+  `ingest_key` (`/streams/:ingest_key+`) are refused, so plugins built for 2.0
+  that register such a route fail to load.
 
 ### Added
 

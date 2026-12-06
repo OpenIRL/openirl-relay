@@ -250,12 +250,15 @@ typedef struct RelayHostApi {
      * RELATIVE ("/entries", never "/api/v1/..."): a plugin can neither shadow
      * a built-in route nor be shadowed by one. Only valid during init().
      * `method` is GET, POST, PUT, PATCH or DELETE. Pattern segments:
-     *   literal   [A-Za-z0-9._~-]+
-     *   :name     exactly one path segment
-     *   :name+    the rest of the path, '/' included; last segment only
-     * Captures land in RelayApiRequest.params_json. A stream key may contain
-     * '/', so it is always the TAIL of a route ("/streams/:ingest_key+") and
-     * never followed by a literal. Non-zero when the route is rejected. */
+     *   literal     [A-Za-z0-9._~-]+
+     *   :name       exactly one path segment
+     *   :name+      the rest of the path, '/' included; last segment only
+     *   :stream_id  a stream by its id ("/streams/:stream_id")
+     * Captures land in RelayApiRequest.params_json. A stream is addressed by
+     * its id, never by its key (keys are credentials and stay out of paths):
+     * the host resolves :stream_id and adds "ingest_key" to params_json; an
+     * unknown id is answered 404 without calling the route. A pattern cannot
+     * capture "ingest_key" itself. Non-zero when the route is rejected. */
     int (*register_api_route)(const char* method, const char* path_pattern,
                               const RelayApiRouteVtable* vt);
     /* Admission filter (feature-access-control). */
