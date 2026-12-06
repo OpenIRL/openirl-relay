@@ -7,6 +7,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-06
+
+### Changed
+
+- Bundled plugins updated.
+- The installer and the compose file name the management UI OpenIRL Console.
+
 ## [2.0.0] - 2026-12-05
 
 ### Added
@@ -31,5 +38,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Built on the OpenIRL SRT fork `v1.5.7+openirl.0` (Haivision SRT 1.5.7).
 
 
-[Unreleased]: https://github.com/OpenIRL/openirl-relay/compare/2.0.0...HEAD
+[Unreleased]: https://github.com/OpenIRL/openirl-relay/compare/2.0.1...HEAD
+[2.0.1]: https://github.com/OpenIRL/openirl-relay/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/OpenIRL/openirl-relay/releases/tag/2.0.0
