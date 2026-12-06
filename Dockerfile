@@ -8,7 +8,7 @@
 #   git submodule update --init
 #   docker build --build-context srt=./srt -t openirl-relay .
 
-ARG RELAY_VERSION=2.0.0
+ARG RELAY_VERSION=2.0.1
 
 # ---------------------------------------------------------------------------
 # 1. Builder: patched libsrt fork, then relay

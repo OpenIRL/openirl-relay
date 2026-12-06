@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 if(NOT DEFINED RELAY_VERSION)
-  set(RELAY_VERSION "2.0.0")
+  set(RELAY_VERSION "2.0.1")
 endif()
 
 project(openirl-relay LANGUAGES C CXX)
