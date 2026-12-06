@@ -132,7 +132,7 @@ do_install() {
     local ip="" have_domain
     have_domain=$(ask "Do you have your own domain pointing at this server? (y/n)" "n")
     if [[ $have_domain =~ ^[Yy] ]]; then
-        UI_HOSTNAME=$(ask_required "  Hostname for the management UI (e.g. console.example.com)")
+        UI_HOSTNAME=$(ask_required "  Hostname for OpenIRL Console (e.g. console.example.com)")
         STATS_HOSTNAME=$(ask_required "  Hostname for public stats (e.g. stats.example.com)")
         RELAY_PUBLIC_HOST=$(ask "  Host advertised in SRT/SRTLA URLs" "$STATS_HOSTNAME")
     else
@@ -146,7 +146,7 @@ do_install() {
     fi
 
     # --- ports
-    UI_PORT=$(ask "Port for the management UI (not 443 — that serves public stats)" "$DEFAULT_UI_PORT")
+    UI_PORT=$(ask "Port for OpenIRL Console (not 443 — that serves public stats)" "$DEFAULT_UI_PORT")
     for p in 80 443 "$UI_PORT"; do
         port_busy "$p" && warn "  Warning: port $p is already in use — the stack will fail to bind it."
     done
@@ -157,7 +157,7 @@ do_install() {
     # --- ui password
     local pw pw2
     while :; do
-        read -rs -p "Password for the management UI: " pw </dev/tty; echo
+        read -rs -p "Password for OpenIRL Console: " pw </dev/tty; echo
         read -rs -p "Repeat password: " pw2 </dev/tty; echo
         [ -z "$pw" ] && { warn "  Must not be empty."; continue; }
         [ "$pw" != "$pw2" ] && { warn "  Does not match."; continue; }
@@ -196,17 +196,17 @@ print_summary() {
 
 $(ok "Relay is up.")
 
-  ${B}Management UI${N}   https://${UI_HOSTNAME}:${UI_PORT}
+  ${B}OpenIRL Console${N} https://${UI_HOSTNAME}:${UI_PORT}
   ${B}Public stats${N}    https://${STATS_HOSTNAME}/stats/<play-key>
 
-Open the UI and log in with the password you chose. Certificates are issued on
+Open Console and log in with the password you chose. Certificates are issued on
 first request — give it a few seconds. Create an ingest there; it shows the
 publish and play URLs for every enabled protocol.
 
 Ports that must be open in your firewall:
   80/tcp   Let's Encrypt challenge (required, or certificates fail)
   443/tcp  public stats
-  ${UI_PORT}/tcp  management UI
+  ${UI_PORT}/tcp  OpenIRL Console
   5000/udp SRTLA ingest    4000/udp SRT ingest    4001/udp SRT egress
 Only with a license that includes them:
   1968/udp RIST ingest     1935/tcp RTMP ingest   1936/tcp RTMP egress
@@ -288,7 +288,7 @@ do_migrate() {
 
     printf '%s\n' "$out" | sed 's/^/  /'
     ok "Migrated. Backup of the previous database: relay.db.before-migration-$stamp (in the relay-data volume)."
-    warn "API keys are not migrated: create new ones in the Console."
+    warn "API keys are not migrated: create new ones in OpenIRL Console."
 }
 
 # --- runtime -----------------------------------------------------------------

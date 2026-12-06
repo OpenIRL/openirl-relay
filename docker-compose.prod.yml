@@ -7,7 +7,7 @@
 # Listener map:
 #   :80    ACME HTTP-01 challenge + redirect to :443
 #   :443   public stats  -> relay :8080  (/stats/{player_key})
-#   :7443  management UI -> ui :3000     (UI_PORT, deliberately not 443)
+#   :7443  OpenIRL Console -> ui :3000   (UI_PORT, deliberately not 443)
 #   udp    media ingest/egress, published 1:1 from relay.toml
 #
 # The relay MANAGEMENT listener (:8081) is never published — the UI reaches it
@@ -83,7 +83,7 @@ services:
       # report an unreachable relay rather than not start at all
       - relay
     labels:
-      # own entrypoint on UI_PORT, so the UI never answers on 80/443
+      # own entrypoint on UI_PORT, so Console never answers on 80/443
       traefik.enable: "true"
       traefik.http.routers.ui.rule: Host(`${UI_HOSTNAME:?ui hostname}`)
       traefik.http.routers.ui.entrypoints: ui
