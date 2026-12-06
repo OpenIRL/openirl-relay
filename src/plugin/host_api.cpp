@@ -165,8 +165,9 @@ std::shared_ptr<core::Authorizer> wrap_authorizer_vtable(const RelayAuthorizerVt
 
 namespace {
 
-// Observer wrapper around a plugin vtable. Owns the plugin's self
-// pointer for its lifetime; every callback is optional.
+// Observer wrapper around a plugin vtable: events and stats samples, as C
+// structs valid for the call. Owns the plugin's self pointer for its
+// lifetime; every callback is optional.
 class VtObserver : public core::StreamObserver {
 public:
     // Destroyed last: keeps the plugin's code mapped until destroy() returns.
@@ -179,16 +180,17 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
 
-    void on_stream_started(const std::string& ingest_key) override {
-        if (vt_.on_stream_started) vt_.on_stream_started(self_, ingest_key.c_str());
-    }
-    void on_stream_stopped(const std::string& ingest_key) override {
-        if (vt_.on_stream_stopped) vt_.on_stream_stopped(self_, ingest_key.c_str());
+    void on_event(const core::Event& e) override {
+        if (!vt_.on_event) return;
+        const RelayEvent c{e.type.c_str(), e.actor.c_str(), e.stream_id, e.ingest_key.c_str(),
+                           e.data_json.c_str()};
+        vt_.on_event(self_, &c);
     }
     void on_stats_sample(const core::StatsSample& s) override {
         if (!vt_.on_stats_sample) return;
         RelayStatsSample c{};
         c.ingest_key = s.ingest_key.c_str();
+        c.stream_id = s.stream_id;
         c.bitrate_kbps = s.bitrate_kbps;
         c.throughput_kbps = s.throughput_kbps;
         c.rtt_ms = s.rtt_ms;
@@ -197,11 +199,6 @@ public:
         c.consumer_count = s.consumer_count;
         c.peers_json = s.peers_json ? s.peers_json->c_str() : nullptr;
         vt_.on_stats_sample(self_, &c);
-    }
-    void on_admin_action(const std::string& actor, const std::string& action,
-                         const std::string& detail) override {
-        if (vt_.on_admin_action)
-            vt_.on_admin_action(self_, actor.c_str(), action.c_str(), detail.c_str());
     }
 
 private:

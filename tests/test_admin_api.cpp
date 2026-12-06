@@ -279,6 +279,70 @@ TEST(AdminApiStreams, DeletedIdIsGoneForGood) {
     EXPECT_EQ(get->status, 404);
 }
 
+namespace {
+
+struct EventRecorder : relay::core::StreamObserver {
+    std::vector<relay::core::Event> events;
+    void on_event(const relay::core::Event& e) override { events.push_back(e); }
+};
+
+} // namespace
+
+// Every stream change reaches the plugins as an event from "api" with the
+// stream's id; the data names the stream but never carries a key. A change
+// that fails sends nothing.
+TEST(AdminApiStreams, ChangesAreEventsWithTheStreamId) {
+    MgmtListener mgmt;
+    auto recorder = std::make_shared<EventRecorder>();
+    mgmt.observers.add(recorder);
+
+    auto created = mgmt.post_json("/api/v1/streams", R"({"name":"Cam 3","ingest_key":"live_c"})");
+    ASSERT_EQ(created->status, 201);
+    const auto id = json::parse(created->body)["id"].get<std::int64_t>();
+    const auto path = "/api/v1/streams/" + std::to_string(id);
+    ASSERT_EQ(mgmt.patch_json(path, R"({"name":"Cam three"})")->status, 200);
+    ASSERT_EQ(mgmt.del(path)->status, 204);
+    ASSERT_EQ(mgmt.del(path)->status, 404);
+    ASSERT_EQ(mgmt.del("/api/v1/streams/999")->status, 404);
+
+    ASSERT_EQ(recorder->events.size(), 3u);
+    const char* types[] = {"stream.created", "stream.updated", "stream.deleted"};
+    const char* names[] = {"Cam 3", "Cam three", "Cam three"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& e = recorder->events[i];
+        EXPECT_EQ(e.type, types[i]);
+        EXPECT_EQ(e.actor, "api");
+        EXPECT_EQ(e.stream_id, id);
+        EXPECT_EQ(e.ingest_key, "live_c");
+        EXPECT_EQ(json::parse(e.data_json), (json{{"name", names[i]}}));
+    }
+}
+
+TEST(AdminApiKeys, CreatingAndRevokingAKeyAreEvents) {
+    MgmtListener mgmt;
+    auto recorder = std::make_shared<EventRecorder>();
+    mgmt.observers.add(recorder);
+
+    auto created = mgmt.post_json("/api/v1/keys", R"({"name":"ci"})");
+    ASSERT_EQ(created->status, 201);
+    const auto body = json::parse(created->body);
+    const auto id = body["id"].get<std::int64_t>();
+    ASSERT_EQ(mgmt.del("/api/v1/keys/" + std::to_string(id))->status, 204);
+
+    ASSERT_EQ(recorder->events.size(), 2u);
+    EXPECT_EQ(recorder->events[0].type, "apikey.created");
+    EXPECT_EQ(json::parse(recorder->events[0].data_json), (json{{"id", id}, {"name", "ci"}}));
+    EXPECT_EQ(recorder->events[0].data_json.find(body["key"].get<std::string>()),
+              std::string::npos); // never the plaintext key
+    EXPECT_EQ(recorder->events[1].type, "apikey.deleted");
+    EXPECT_EQ(json::parse(recorder->events[1].data_json), (json{{"id", id}}));
+    for (const auto& e : recorder->events) {
+        EXPECT_EQ(e.actor, "api");
+        EXPECT_EQ(e.stream_id, 0);
+        EXPECT_EQ(e.ingest_key, "");
+    }
+}
+
 // ---- management api keys ---------------------------------------------------------
 
 TEST(AdminApiKeys, CreatedPlaintextReturnedOnceAndNeverListed) {

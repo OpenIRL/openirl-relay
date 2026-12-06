@@ -33,6 +33,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   apply to RTMP and RIST.
 - Admission filters learn which stream a key belongs to, by ingest key and by
   stream id, so access rules can be set per stream, player keys included.
+- Observer plugins get events: one `on_event` callback replaces
+  `on_stream_started`/`on_stream_stopped`/`on_admin_action`. An event has a
+  type, an actor, the stream's id and key, and JSON data. Types today:
+  `stream.created`/`.updated`/`.deleted`, `stream.online`/`.offline` (with
+  `reason` `disconnected` or `kicked`), `apikey.created`/`.deleted` and
+  `plugin.settings.updated`/`.deleted`. New types come without an ABI change.
+  Event data never holds a key, and a deleted stream's id lets plugins drop
+  what they keep for it (access rules). Stats samples carry the stream id too.
+  Plugins must be rebuilt against the new header.
 
 ### Fixed
 

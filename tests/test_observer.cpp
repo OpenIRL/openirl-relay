@@ -31,29 +31,25 @@ core::StreamRegistry::Options fast_opts() {
     return o;
 }
 
-// Records everything an observer sees.
+// Records everything an observer sees; an event as
+// "type actor#stream_id key data_json" (actor "-" for the Relay itself).
 struct RecordingObserver : core::StreamObserver {
     std::mutex mutex;
-    std::vector<std::string> started, stopped;
+    std::vector<std::string> events;
     std::vector<core::StatsSample> samples;
-    std::vector<std::string> admin;
 
-    void on_stream_started(const std::string& k) override {
+    void on_event(const core::Event& e) override {
         std::lock_guard l(mutex);
-        started.push_back(k);
-    }
-    void on_stream_stopped(const std::string& k) override {
-        std::lock_guard l(mutex);
-        stopped.push_back(k);
+        events.push_back(e.type + " " + (e.actor.empty() ? "-" : e.actor) + "#" +
+                         std::to_string(e.stream_id) + " " + e.ingest_key + " " + e.data_json);
     }
     void on_stats_sample(const core::StatsSample& s) override {
         std::lock_guard l(mutex);
         samples.push_back(s);
     }
-    void on_admin_action(const std::string& a, const std::string& action,
-                         const std::string& detail) override {
+    std::vector<std::string> seen() {
         std::lock_guard l(mutex);
-        admin.push_back(a + ":" + action + ":" + detail);
+        return events;
     }
 };
 
@@ -66,19 +62,19 @@ TEST(ObserverHub, FansOutToEveryObserver) {
     hub.add(a);
     hub.add(b);
 
-    hub.stream_started("live_a");
-    hub.admin_action("api", "stream.delete", "live_a");
+    hub.emit({"stream.online", "", 3, "live_a", "{}"});
+    hub.emit({"stream.deleted", "api", 3, "live_a", R"({"name":"Cam"})"});
     core::StatsSample s;
     s.ingest_key = "live_a";
     s.bitrate_kbps = 4200;
     hub.stats_sample(s);
 
-    EXPECT_EQ(a->started.size(), 1u);
-    EXPECT_EQ(b->started.size(), 1u);
+    const std::vector<std::string> both{"stream.online -#3 live_a {}",
+                                        R"(stream.deleted api#3 live_a {"name":"Cam"})"};
+    EXPECT_EQ(a->seen(), both); // in order, to every observer
+    EXPECT_EQ(b->seen(), both);
     ASSERT_EQ(a->samples.size(), 1u);
     EXPECT_EQ(a->samples[0].bitrate_kbps, 4200u);
-    ASSERT_EQ(b->admin.size(), 1u);
-    EXPECT_EQ(b->admin[0], "api:stream.delete:live_a");
 }
 
 TEST(ObserverHub, EmptyByDefault) {
@@ -96,10 +92,10 @@ TEST(ObserverHub, RemovedObserverGetsNoCallbacks) {
     hub.add(removed);
 
     hub.remove(removed);
-    hub.stream_started("live_a");
+    hub.emit({"stream.online", "", 1, "live_a", "{}"});
 
-    EXPECT_EQ(kept->started.size(), 1u);
-    EXPECT_TRUE(removed->started.empty());
+    EXPECT_EQ(kept->seen().size(), 1u);
+    EXPECT_TRUE(removed->seen().empty());
 }
 
 TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
@@ -115,11 +111,7 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
 
     auto acquired = registry.acquire_ingest("live_a", "test://peer");
     ASSERT_TRUE(acquired.stream);
-    {
-        std::lock_guard l(obs->mutex);
-        ASSERT_EQ(obs->started.size(), 1u);
-        EXPECT_EQ(obs->started[0], "live_a");
-    }
+    EXPECT_EQ(obs->seen(), std::vector<std::string>{"stream.online -#1 live_a {}"});
 
     // A publisher stats update should surface as a sample on the next janitor
     // tick (1 s cadence).
@@ -139,6 +131,7 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
         for (const auto& s : obs->samples) {
             if (s.ingest_key != "live_a" || s.bitrate_kbps != 5000) continue;
             saw = true;
+            EXPECT_EQ(s.stream_id, 1);
             // Single path: a connection-level rtt and no per-link detail.
             EXPECT_GE(s.rtt_ms, 0.0);
             EXPECT_FALSE(s.peers_json.has_value());
@@ -147,11 +140,13 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
     }
 
     registry.release_ingest(acquired.stream);
-    {
-        std::lock_guard l(obs->mutex);
-        ASSERT_EQ(obs->stopped.size(), 1u);
-        EXPECT_EQ(obs->stopped[0], "live_a");
-    }
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline -#1 live_a {"reason":"disconnected"})");
+
+    // A kicked publisher goes offline with its reason.
+    acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
+    ASSERT_TRUE(registry.kick_stream("live_a"));
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline -#1 live_a {"reason":"kicked"})");
 }
 
 TEST(StreamRegistryObservers, BondedSamplesCarryPeersJson) {
@@ -216,27 +211,25 @@ namespace {
 
 // Minimal plugin-side observer counting callbacks through the C vtable.
 struct CObserverState {
-    int started = 0, stopped = 0, samples = 0, admin = 0;
-    std::string last_key;
+    int samples = 0;
+    std::vector<std::string> events; // "type actor#id key data"
+    std::int64_t last_sample_stream = 0;
     std::uint32_t last_bitrate = 0;
 };
 
 // The C vtable's create() takes no argument; tests hand it their state here.
 CObserverState* g_observer_state = nullptr;
 
-void cobs_started(void* self, const char* key) {
-    auto* s = static_cast<CObserverState*>(self);
-    s->started++;
-    s->last_key = key ? key : "";
+void cobs_event(void* self, const RelayEvent* e) {
+    static_cast<CObserverState*>(self)->events.push_back(
+        std::string(e->type) + " " + e->actor + "#" + std::to_string(e->stream_id) + " " +
+        e->ingest_key + " " + e->data_json);
 }
-void cobs_stopped(void* self, const char*) { static_cast<CObserverState*>(self)->stopped++; }
 void cobs_sample(void* self, const RelayStatsSample* sample) {
     auto* s = static_cast<CObserverState*>(self);
     s->samples++;
+    s->last_sample_stream = sample->stream_id;
     s->last_bitrate = sample->bitrate_kbps;
-}
-void cobs_admin(void* self, const char*, const char*, const char*) {
-    static_cast<CObserverState*>(self)->admin++;
 }
 
 } // namespace
@@ -247,32 +240,29 @@ TEST(HostApiObserverWrapper, ForwardsAllCallbacks) {
     RelayObserverVtable vt{};
     vt.create = [] { return static_cast<void*>(g_observer_state); };
     vt.destroy = [](void*) {};
-    vt.on_stream_started = &cobs_started;
-    vt.on_stream_stopped = &cobs_stopped;
+    vt.on_event = &cobs_event;
     vt.on_stats_sample = &cobs_sample;
-    vt.on_admin_action = &cobs_admin;
 
     {
         auto observer = plugin::wrap_observer_vtable(vt);
-        observer->on_stream_started("live_x");
-        observer->on_stream_stopped("live_x");
+        observer->on_event({"stream.online", "", 7, "live_x", "{}"});
         core::StatsSample s;
+        s.stream_id = 7;
         s.bitrate_kbps = 999;
         observer->on_stats_sample(s);
-        observer->on_admin_action("api", "act", "detail");
 
         core::ObserverHub hub;
         hub.add(observer);
-        hub.stream_started("live_y");
+        hub.emit({"apikey.created", "api", 0, "", R"({"id":3,"name":"ci"})"});
     }
     g_observer_state = nullptr;
 
-    EXPECT_EQ(state.started, 2);
-    EXPECT_EQ(state.last_key, "live_y");
-    EXPECT_EQ(state.stopped, 1);
+    EXPECT_EQ(state.events, (std::vector<std::string>{
+                                "stream.online #7 live_x {}",
+                                R"(apikey.created api#0  {"id":3,"name":"ci"})"}));
     EXPECT_EQ(state.samples, 1);
+    EXPECT_EQ(state.last_sample_stream, 7);
     EXPECT_EQ(state.last_bitrate, 999u);
-    EXPECT_EQ(state.admin, 1);
 }
 
 // ---- route registration is attributed to the initializing plugin ------------------
@@ -525,12 +515,12 @@ TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
         EXPECT_EQ(self, g_observer_state);
         destroyed++;
     };
-    vt.on_stream_started = &cobs_started;
+    vt.on_event = &cobs_event;
     vt.on_stats_sample = &cobs_sample;
 
     {
         auto observer = plugin::wrap_observer_vtable(vt);
-        observer->on_stream_started("live_z");
+        observer->on_event({"stream.online", "", 1, "live_z", "{}"});
         core::StatsSample s;
         s.bitrate_kbps = 1234;
         observer->on_stats_sample(s);
@@ -539,8 +529,7 @@ TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
     g_observer_state = nullptr;
 
     EXPECT_EQ(destroyed, 1);
-    EXPECT_EQ(state.started, 1);
-    EXPECT_EQ(state.last_key, "live_z");
+    EXPECT_EQ(state.events.size(), 1u);
     EXPECT_EQ(state.samples, 1);
     EXPECT_EQ(state.last_bitrate, 1234u);
 }

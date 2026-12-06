@@ -89,6 +89,7 @@ typedef struct RelayAuthorizerVtable {
  * Strings valid only for the call. */
 typedef struct RelayStatsSample {
     const char* ingest_key;
+    int64_t stream_id;        /* 0 when a remote authorizer owns the streams */
     uint32_t bitrate_kbps;    /* usable payload (group total when bonded) */
     uint32_t throughput_kbps; /* incl. retransmits */
     double rtt_ms;            /* <0 when bonded (per-peer in peers_json) */
@@ -98,22 +99,53 @@ typedef struct RelayStatsSample {
     const char* peers_json;   /* JSON array or NULL */
 } RelayStatsSample;
 
-/* Passive lifecycle/stats observer (feature-audit-log, -metering, -webhooks,
- * -stats-history). Every callback may be NULL. The host owns the calling
+/* Something that happened in the Relay, handed to every observer in the order
+ * it happened. Strings valid only for the call.
+ *
+ *   type           data_json                      when
+ *   stream.created {"name"}                       a stream was created (API)
+ *   stream.updated {"name"}                       its name or keys changed (API)
+ *   stream.deleted {"name"}                       it was deleted (API); its id is
+ *                                                 never handed out again, so a
+ *                                                 plugin drops what it keeps for it
+ *   stream.online  {}                             a publisher attached
+ *   stream.offline {"reason":"disconnected"|"kicked"}
+ *                                                 the publisher left or was dropped
+ *   apikey.created {"id","name"}                  a management API key was made
+ *   apikey.deleted {"id"}                         ... and revoked
+ *   plugin.settings.updated {"plugin"}            a plugin stored its settings
+ *   plugin.settings.deleted {"plugin"}            ... or deleted them
+ *
+ * New types and new data fields may appear in later releases without an ABI
+ * change: ignore what you do not know. data_json never holds a key or another
+ * plugin's settings. */
+typedef struct RelayEvent {
+    const char* type;
+    /* Who caused it: "api" for the management API, "" for the Relay itself
+     * (a publisher connecting, leaving or being dropped). */
+    const char* actor;
+    /* The stream it concerns; 0 for none, or when a remote authorizer owns the
+     * streams (then only ingest_key names it). */
+    int64_t stream_id;
+    /* That stream's ingest key, "" for none. Use it to match stats samples;
+     * it is a credential, so never pass it on (webhook payloads, logs or pages
+     * others read): name the stream by its id. */
+    const char* ingest_key;
+    /* The type's own fields as a JSON object; "{}" when it has none. */
+    const char* data_json;
+} RelayEvent;
+
+/* Passive observer (feature-audit-log, -metering, -webhooks, -stats-history,
+ * -access-control). Every callback may be NULL. The host owns the calling
  * thread; keep callbacks prompt and never block on network I/O without a
  * timeout. */
 typedef struct RelayObserverVtable {
     void* (*create)(void);
     void (*destroy)(void* self);
-    /* Stream lifecycle keyed by the canonical ingest key. */
-    void (*on_stream_started)(void* self, const char* ingest_key);
-    void (*on_stream_stopped)(void* self, const char* ingest_key);
+    /* Every event (see RelayEvent), synchronously, in order. */
+    void (*on_event)(void* self, const RelayEvent* event);
     /* Periodic sample for every live stream (~1 s cadence). */
     void (*on_stats_sample)(void* self, const RelayStatsSample* sample);
-    /* Management-plane mutation for the audit trail: who did what
-     * (actor may be "", e.g. a key/mapping/config change or a kick). */
-    void (*on_admin_action)(void* self, const char* actor, const char* action,
-                            const char* detail);
 } RelayObserverVtable;
 
 /* One management-API request handed to a plugin route. Strings/buffers are

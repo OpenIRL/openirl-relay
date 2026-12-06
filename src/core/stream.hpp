@@ -50,9 +50,11 @@ private:
 
 class Stream : public std::enable_shared_from_this<Stream> {
 public:
-    Stream(std::string ingest_key, int ring_capacity_ms);
+    // stream_id: the local stream id, 0 when a remote authorizer owns it.
+    Stream(std::string ingest_key, int ring_capacity_ms, std::int64_t stream_id = 0);
 
     const std::string& ingest_key() const { return ingest_key_; }
+    std::int64_t stream_id() const { return stream_id_; }
 
     // --- producer side (one publisher) ---
     // Returns false if a producer is already attached (one publisher per
@@ -88,6 +90,7 @@ private:
     friend class Consumer;
 
     const std::string ingest_key_;
+    const std::int64_t stream_id_;
     media::RingBuffer ring_;
 
     std::atomic<bool> producer_attached_{false};

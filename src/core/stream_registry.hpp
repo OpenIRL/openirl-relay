@@ -93,6 +93,7 @@ public:
 private:
     void janitor_loop();
     void emit_stats_samples();
+    void emit_stream_event(const char* type, const Stream& stream, const char* data_json);
     bool admit(const std::string& direction, const std::string& key, std::int64_t stream_id,
                const std::string& ingest_key,
                const std::string& remote_addr);

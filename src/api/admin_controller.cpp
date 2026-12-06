@@ -58,8 +58,9 @@ AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry
       plugins_(plugins), endpoints_(std::move(endpoints)), started_(started),
       observers_(observers) {}
 
-void AdminController::audit(const std::string& action, const std::string& detail) const {
-    if (observers_) observers_->admin_action("api", action, detail);
+void AdminController::emit(const std::string& type, std::int64_t stream_id,
+                           const std::string& ingest_key, const json& data) const {
+    if (observers_) observers_->emit(core::Event{type, "api", stream_id, ingest_key, data.dump()});
 }
 
 std::optional<ids::Mapping> AdminController::find_stream(const std::string& id) const {
@@ -202,7 +203,8 @@ void AdminController::mount(httplib::Server& server) {
             set_error(res, 409, "conflict", "a provided key already exists");
             return;
         }
-        audit("stream.create", result.mapping.ingest_key);
+        emit("stream.created", result.mapping.id, result.mapping.ingest_key,
+             {{"name", result.mapping.name}});
         set_json(res, 201, mapping_json(result.mapping, registry_));
     });
 
@@ -270,7 +272,8 @@ void AdminController::mount(httplib::Server& server) {
                          if (std::find(kept.begin(), kept.end(), ek) == kept.end())
                              registry_.revoke_egress(ek);
                      }
-                     audit("stream.update", ingest_key);
+                     emit("stream.updated", result.mapping.id, ingest_key,
+                          {{"name", result.mapping.name}});
                      set_json(res, 200, mapping_json(result.mapping, registry_));
                  });
 
@@ -286,7 +289,8 @@ void AdminController::mount(httplib::Server& server) {
                       // The keys are gone; the live session goes with them.
                       for (const auto& ek : mapping->egress_keys) registry_.revoke_egress(ek);
                       registry_.kick_stream(ingest_key);
-                      audit("stream.delete", ingest_key);
+                      // Plugins drop what they keep for the id (access rules).
+                      emit("stream.deleted", mapping->id, ingest_key, {{"name", mapping->name}});
                       res.status = 204;
                   });
 
@@ -318,7 +322,7 @@ void AdminController::mount(httplib::Server& server) {
             set_error(res, 500, "storage_error", "the key could not be stored");
             return;
         }
-        audit("apikey.create", created.name);
+        emit("apikey.created", 0, "", {{"id", created.id}, {"name", created.name}});
         set_json(res, 201,
                  json{{"id", created.id},
                       {"name", created.name},
@@ -337,7 +341,7 @@ void AdminController::mount(httplib::Server& server) {
                           set_error(res, 404, "not_found", "unknown key id");
                           return;
                       }
-                      audit("apikey.delete", req.matches[1]);
+                      emit("apikey.deleted", 0, "", {{"id", id}});
                       res.status = 204;
                   });
 }

@@ -78,7 +78,8 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
         std::lock_guard lock(mutex_);
         auto it = live_.find(decision.ingest_key);
         if (it == live_.end()) {
-            stream = std::make_shared<Stream>(decision.ingest_key, opts_.ring_capacity_ms);
+            stream = std::make_shared<Stream>(decision.ingest_key, opts_.ring_capacity_ms,
+                                              decision.stream_id);
             live_.emplace(decision.ingest_key, stream);
         } else {
             stream = it->second;
@@ -88,17 +89,24 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
     }
 
     auth->on_stream_started(decision.ingest_key);
-    if (observers_) observers_->stream_started(decision.ingest_key);
+    emit_stream_event("stream.online", *stream, "{}");
     log::for_component("registry")->info("stream '{}' live ({})", decision.ingest_key,
                                          description);
     return {stream, DenyReason::kNotFound};
+}
+
+// A publisher came or went: the Relay itself is the actor.
+void StreamRegistry::emit_stream_event(const char* type, const Stream& stream,
+                                       const char* data_json) {
+    if (!observers_) return;
+    observers_->emit(Event{type, "", stream.stream_id(), stream.ingest_key(), data_json});
 }
 
 void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {
     if (!stream) return;
     if (!stream->detach_producer()) return; // already dropped by kick_stream
     authorizer()->on_stream_stopped(stream->ingest_key());
-    if (observers_) observers_->stream_stopped(stream->ingest_key());
+    emit_stream_event("stream.offline", *stream, R"({"reason":"disconnected"})");
     log::for_component("registry")
         ->info("stream '{}' publisher disconnected (grace {}s)", stream->ingest_key(),
                opts_.publisher_exit_delay_s);
@@ -129,7 +137,7 @@ bool StreamRegistry::kick_stream(const std::string& ingest_key) {
         live_.erase(it);
     }
     authorizer()->on_stream_stopped(ingest_key);
-    if (observers_) observers_->stream_stopped(ingest_key);
+    emit_stream_event("stream.offline", *stream, R"({"reason":"kicked"})");
     stream->shutdown();
     log::for_component("registry")->info("stream '{}' kicked (publisher dropped)",
                                          ingest_key);
@@ -223,6 +231,7 @@ void StreamRegistry::emit_stats_samples() {
         if (!stats) continue; // not live
         StatsSample sample;
         sample.ingest_key = stream->ingest_key();
+        sample.stream_id = stream->stream_id();
         sample.bitrate_kbps = stats->bitrate_kbps;
         sample.throughput_kbps = stats->throughput_kbps;
         sample.rtt_ms = stats->peers.empty() ? stats->rtt_ms.value_or(0.0) : -1.0;

@@ -185,9 +185,9 @@ void Engine::start(const CredentialInput& credential) {
                                          const std::optional<std::string>& document) {
         if (!storage_->store_plugin_settings(plugin_id, document, util::iso8601_now()))
             return false;
-        observers_.admin_action("api", document ? "plugin.settings.update"
-                                                : "plugin.settings.delete",
-                                plugin_id);
+        observers_.emit(core::Event{
+            document ? "plugin.settings.updated" : "plugin.settings.deleted", "api", 0, "",
+            nlohmann::json{{"plugin", plugin_id}}.dump()});
         return true;
     };
     host_api_ = std::make_unique<plugin::HostApiBridge>(*registry_, flatten_config(),

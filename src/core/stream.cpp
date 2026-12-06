@@ -32,8 +32,8 @@ bool Consumer::ended() const { return revoked() || stream_->ring_.closed(); }
 
 // ---- Stream -----------------------------------------------------------------
 
-Stream::Stream(std::string ingest_key, int ring_capacity_ms)
-    : ingest_key_(std::move(ingest_key)), ring_(ring_capacity_ms) {
+Stream::Stream(std::string ingest_key, int ring_capacity_ms, std::int64_t stream_id)
+    : ingest_key_(std::move(ingest_key)), stream_id_(stream_id), ring_(ring_capacity_ms) {
     last_activity_ = util::mono_now();
 }
 
