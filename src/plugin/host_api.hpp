@@ -69,7 +69,7 @@ public:
     void revoke_settings(const std::string& plugin_id);
 
     // Largest settings document a plugin may store.
-    static constexpr std::size_t kMaxSettingsBytes = 1024 * 1024;
+    static constexpr std::size_t kMaxSettingsBytes = std::size_t{1024} * 1024;
 
 private:
     static HostApiBridge* instance_;
