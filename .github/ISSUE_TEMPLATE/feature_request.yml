@@ -14,8 +14,15 @@ body:
     attributes:
       label: Proposal
       description: How you would like it to work.
+    validations:
+      required: true
   - type: textarea
     id: alternatives
     attributes:
       label: Alternatives
       description: Workarounds or other approaches you considered.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: For example, the encoder or player involved, or whether the management UI needs to change too.

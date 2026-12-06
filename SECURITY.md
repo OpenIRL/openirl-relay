@@ -3,6 +3,7 @@
 ## Supported versions
 
 Security fixes go into the latest release. Older releases are not patched.
+Check that the issue still exists in the latest release before you report it.
 
 ## Reporting a vulnerability
 
@@ -17,10 +18,20 @@ Include:
 - the component (ingest, egress, management API, public stats, plugin host,
   installer),
 - steps to reproduce, or a proof of concept,
-- the impact as you understand it.
+- the impact as you understand it,
+- the relevant configuration, such as `relay.toml` and how the relay is
+  deployed (ports, reverse proxy, network layout), with all secrets removed,
+- a suggested fix, if you have one.
+
+Do not include real stream keys, API keys or license credentials in the
+report.
+
+## What happens next
 
 You will get an acknowledgement, and we will keep you updated while we work on
-a fix. We will credit you in the release notes unless you ask us not to.
+a fix. Once the fix is released, we publish a security advisory and credit you
+in the release notes unless you ask us not to. Please do not disclose the issue
+publicly before then.
 
 ## Scope
 
@@ -35,5 +46,7 @@ Out of scope:
 
 - vulnerabilities in libsrt that also affect the upstream Haivision release
   (report those upstream),
+- vulnerabilities in the management UI (report those to
+  [OpenIRL Console](https://github.com/OpenIRL/openirl-console/security)),
 - deployments that expose the management listener (port 8081) to the
   internet, which the documentation says not to do.

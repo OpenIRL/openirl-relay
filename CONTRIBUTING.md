@@ -5,6 +5,7 @@ and submit a change.
 
 ## Before you start
 
+- Search the existing issues first.
 - For a bug, open an issue with the bug report template first, unless the fix
   is a few lines.
 - For a feature or a behaviour change, open an issue to discuss it before
@@ -58,6 +59,9 @@ the stream registry or the plugin host should pass under it.
 - Tests do not sleep for a fixed time to wait for a thread. Use
   `relay::test::wait_until` from `tests/test_support.hpp`.
 - The suite passes with `--gtest_shuffle --gtest_repeat=3`.
+- A change to ingest, egress or the stats contract also passes the end-to-end
+  smoke test, `scripts/e2e-srt.sh` (see
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#end-to-end-smoke-test)).
 
 ## Code style
 
@@ -71,17 +75,48 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```
 <type>[optional scope]: <description>
+
+[optional body]
+
+[optional footer(s)]
 ```
 
-- Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`,
-  `ops`, `chore`, `style`, `revert`.
-- The description is imperative, lower case, without a trailing period:
-  `fix(api): reject non-string stream names`.
+- The description is in English, imperative, lower case, without a trailing
+  period: `fix(api): reject non-string stream names`.
 - Use the body to explain why when it is not obvious.
-- Mark breaking changes with a `BREAKING CHANGE:` footer.
+- Mark breaking changes with `!` after the type or scope and a
+  `BREAKING CHANGE:` footer. Reference issues in footers.
+- Scopes used so far include `api`, `srt`, `plugin` and `stats`.
+
+| Type | Use for |
+| --- | --- |
+| `feat` | a new feature |
+| `fix` | a bug fix |
+| `refactor` | restructured code that neither fixes a bug nor adds a feature |
+| `perf` | a refactor that improves performance |
+| `style` | changes that do not affect the meaning of the code (formatting, whitespace) |
+| `test` | adding or correcting tests |
+| `docs` | documentation only |
+| `build` | the build system, dependencies or the project version |
+| `ci` | CI configuration |
+| `ops` | infrastructure, deployment, backup or recovery |
+| `chore` | other changes that do not modify source or test files |
+| `revert` | reverting a previous commit |
 
 ## Pull requests
 
-- Branch from `main` and keep one topic per pull request.
-- Fill in the pull request template.
+- Branch from the current `main` and keep one topic per pull request.
+- Fill in the pull request template. Before you open the pull request, check
+  that:
+  - [ ] tests cover the change, including the error paths,
+  - [ ] `ctest` passes, and threading changes also pass under
+        `RELAY_SANITIZE=thread`,
+  - [ ] streaming changes pass the end-to-end smoke test,
+  - [ ] commits follow Conventional Commits,
+  - [ ] no stream key, API key or license credential goes into new logs,
+        errors or public responses,
+  - [ ] the README and `docs/` are updated if behaviour or configuration
+        changed,
+  - [ ] the `Unreleased` section of `CHANGELOG.md` is updated for user-facing
+        changes.
 - CI must be green. A maintainer reviews and merges.

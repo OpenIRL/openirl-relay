@@ -307,7 +307,8 @@ flow and the end-to-end smoke test.
 ## Contributing
 
 Bug reports and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md)
-first; it covers the build, the test suite and the commit format.
+first; it covers the build, the test suite and the commit format. Notable
+changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Security
 

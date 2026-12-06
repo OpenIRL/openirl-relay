@@ -2,6 +2,10 @@ name: Bug report
 description: Something does not work as documented.
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Report vulnerabilities privately, see SECURITY.md. Do not paste stream keys, API keys or license credentials.
   - type: textarea
     id: what
     attributes:
@@ -23,6 +27,18 @@ body:
     attributes:
       label: Relay version
       description: The image tag, or the version in the startup log.
+    validations:
+      required: true
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Loaded plugins
+      description: Shown on the management UI's System & License page, or by `GET /api/v1/system`.
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options: [relay.sh install, docker compose (development), Native build, Other]
     validations:
       required: true
   - type: dropdown
