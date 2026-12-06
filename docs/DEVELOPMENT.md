@@ -80,9 +80,9 @@ docker build --build-context srt=./srt -t ghcr.io/openirl/openirl-relay:dev .
 
 - `docker-compose.yml` — local development: **relay only**, built from this
   checkout (fork via `additional_contexts: srt=./srt`); publishes the
-  management API on `127.0.0.1:8081` (dev convenience). The management UI is
-  developed in its own repo and pointed at that port.
-- `docker-compose.prod.yml` — production: Traefik (ACME) + relay + UI on an
+  management API on `127.0.0.1:8081` (dev convenience). OpenIRL Console, the
+  management UI, is developed in its own repo and pointed at that port.
+- `docker-compose.prod.yml` — production: Traefik (ACME) + relay + OpenIRL Console on an
   internal network; management listener never published; configuration via
   `.env` (see the header comment in the file).
 

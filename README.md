@@ -29,8 +29,9 @@ chmod 700 relay.sh
 ./relay.sh install
 ```
 
-The installer asks for a handful of things (domain or not, a password for the
-management UI, an e-mail for Let's Encrypt), then writes `.env.prod`, fetches
+The installer asks for a handful of things (domain or not, a password for
+[OpenIRL Console](https://github.com/OpenIRL/openirl-console), the management
+UI; an e-mail for Let's Encrypt), then writes `.env.prod`, fetches
 [`docker-compose.prod.yml`](docker-compose.prod.yml) and starts everything. It
 prints your URLs at the end.
 
@@ -50,21 +51,21 @@ on sslip.io being reachable.
 
 ### Where things listen
 
-The management UI is deliberately **not** on port 443 — that port serves only
-the public stats endpoint. The UI gets its own port:
+OpenIRL Console is deliberately **not** on port 443 — that port serves only
+the public stats endpoint. Console gets its own port:
 
 | URL | What |
 |-----|------|
-| `https://<your-host>:7443` | management UI (login required) |
+| `https://<your-host>:7443` | OpenIRL Console (login required) |
 | `https://<your-host>/stats/<play-key>` | public stats for one stream |
 
-Change the UI port with `UI_PORT` in `.env.prod` if 7443 clashes with something.
+Change Console's port with `UI_PORT` in `.env.prod` if 7443 clashes with something.
 
 ## Your first stream
 
-1. Open the management UI and log in with the password you set during install.
+1. Open OpenIRL Console and log in with the password you set during install.
 2. Add a stream. You get two keys: a **publish key** and a **play key**.
-3. The UI shows the ready-made connection URLs for both.
+3. Console shows the ready-made connection URLs for both.
 
 ### Sending a stream
 
@@ -179,7 +180,7 @@ Open these in your firewall. UDP matters — media will not flow otherwise.
 |------|----------|---------|---------|
 | `80` | tcp | Let's Encrypt challenge, redirect to HTTPS | **yes, required** |
 | `443` | tcp | public stats | yes |
-| `7443` | tcp | management UI (`UI_PORT`) | yes |
+| `7443` | tcp | OpenIRL Console (`UI_PORT`) | yes |
 | `4000` | udp | SRT ingest | yes |
 | `4001` | udp | SRT egress | yes |
 | `5000` | udp | SRTLA ingest | yes |
@@ -189,7 +190,7 @@ Open these in your firewall. UDP matters — media will not flow otherwise.
 | `8080` | tcp | public stats | not directly — reached through 443 |
 | `8081` | tcp | management API + `/health` | **no** — control plane, stays internal |
 
-In the production stack, 8080 and 8081 are never published to the host; the UI
+In the production stack, 8080 and 8081 are never published to the host; Console
 and Traefik reach them over the internal Docker network.
 
 ## Upgrading from srtla-receiver
@@ -207,7 +208,7 @@ already exist are skipped and listed. Encoders and players keep their keys.
 
 What changes:
 
-- **API keys are not migrated.** Create new ones in the management UI: the old
+- **API keys are not migrated.** Create new ones in OpenIRL Console: the old
   stack sent them over plain HTTP.
 - **SRT ports are swapped.** Publish on `4000` (was `4001`), play on `4001`
   (was `4000`). SRTLA stays on `5000`.
@@ -221,14 +222,14 @@ Stop the old stack before installing Relay: both use the same ports.
 
 ```sh
 ./relay.sh status          # container status and your URLs
-./relay.sh logs relay      # follow logs (relay | ui | traefik)
+./relay.sh logs relay      # follow logs (relay | ui | traefik; ui is Console)
 ./relay.sh update          # pull newer images and recreate
 ./relay.sh migrate <db>    # import stream IDs from srtla-receiver
 ./relay.sh stop            # stop
 ./relay.sh start           # start
 ```
 
-Secrets live in `.env.prod` (mode 600): the UI password hash, the session
+Secrets live in `.env.prod` (mode 600): Console's password hash, the session
 secret, and the management API key. Back that file up — and never commit it.
 
 ## Editions & licensing
@@ -276,7 +277,7 @@ Two files, with different jobs:
   `docker-compose.prod.yml` to override the built-in defaults.
 
 If you change a listen port in `relay.toml`, publish the same port in the
-compose file — Relay advertises its configured ports to the UI, so the two must
+compose file — Relay advertises its configured ports to Console, so the two must
 match.
 
 ## Building & development
@@ -300,8 +301,10 @@ key** exactly once:
 docker compose logs relay | grep bootstrap
 ```
 
-The management UI lives in its own repository and runs from there, pointed at
-that port. See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the image/CI/release
+OpenIRL Console, the management UI, lives in
+[its own repository](https://github.com/OpenIRL/openirl-console) and runs from
+there, pointed at that port. See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+for the image/CI/release
 flow and the end-to-end smoke test.
 
 ## Contributing

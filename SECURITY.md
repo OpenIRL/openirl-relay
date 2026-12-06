@@ -46,7 +46,7 @@ Out of scope:
 
 - vulnerabilities in libsrt that also affect the upstream Haivision release
   (report those upstream),
-- vulnerabilities in the management UI (report those to
-  [OpenIRL Console](https://github.com/OpenIRL/openirl-console/security)),
+- vulnerabilities in OpenIRL Console, the management UI (report those to
+  [its repository](https://github.com/OpenIRL/openirl-console/security)),
 - deployments that expose the management listener (port 8081) to the
   internet, which the documentation says not to do.

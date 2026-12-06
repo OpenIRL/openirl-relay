@@ -25,4 +25,4 @@ body:
     id: context
     attributes:
       label: Additional context
-      description: For example, the encoder or player involved, or whether the management UI needs to change too.
+      description: For example, the encoder or player involved, or whether OpenIRL Console needs to change too.
