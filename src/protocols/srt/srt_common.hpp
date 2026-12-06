@@ -42,5 +42,7 @@ int socket_peer_latency_ms(SRTSOCKET sock);
 
 // "ip:port" of the connected peer (for logs; may be empty on error).
 std::string peer_address(SRTSOCKET sock);
+// The peer's IP alone ("" when unknown): what admission filters match on.
+std::string peer_ip(SRTSOCKET sock);
 
 } // namespace relay::protocols::srt

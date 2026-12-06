@@ -141,3 +141,24 @@ TEST(SqliteStorage, RegistryAndKeyStoreRoundTripThroughSqlite) {
 TEST(SqliteStorage, UnopenablePathThrows) {
     EXPECT_THROW(ids::SqliteStorage("/nonexistent-dir/relay.db"), std::exception);
 }
+
+TEST(SqliteStorage, PluginSettingsAreKeptPerPluginAndSurviveReopen) {
+    TempDb db;
+    {
+        ids::SqliteStorage s(db.path);
+        EXPECT_FALSE(s.load_plugin_settings("openirl.feature.webhooks"));
+        ASSERT_TRUE(s.store_plugin_settings("openirl.feature.webhooks", R"({"url":"a"})",
+                                            "2026-12-06T00:00:00Z"));
+        ASSERT_TRUE(s.store_plugin_settings("openirl.feature.webhooks", R"({"url":"b"})",
+                                            "2026-12-06T00:00:01Z"));
+        ASSERT_TRUE(s.store_plugin_settings("openirl.feature.access_control",
+                                            R"({"mode":"deny"})", "2026-12-06T00:00:02Z"));
+    }
+    ids::SqliteStorage s(db.path);
+    EXPECT_EQ(s.load_plugin_settings("openirl.feature.webhooks"), R"({"url":"b"})");
+    EXPECT_EQ(s.load_plugin_settings("openirl.feature.access_control"), R"({"mode":"deny"})");
+
+    ASSERT_TRUE(s.store_plugin_settings("openirl.feature.webhooks", std::nullopt, "x"));
+    EXPECT_FALSE(s.load_plugin_settings("openirl.feature.webhooks"));
+    EXPECT_EQ(s.load_plugin_settings("openirl.feature.access_control"), R"({"mode":"deny"})");
+}

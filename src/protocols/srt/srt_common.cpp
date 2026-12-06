@@ -9,6 +9,8 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <utility>
 
 namespace relay::protocols::srt {
 namespace {
@@ -115,7 +117,9 @@ int socket_peer_latency_ms(SRTSOCKET sock) {
     return v;
 }
 
-std::string peer_address(SRTSOCKET sock) {
+namespace {
+// Peer IP text and port; {"", 0} when the socket has no peer.
+std::pair<std::string, std::uint16_t> peer_endpoint(SRTSOCKET sock) {
     sockaddr_storage ss{};
     int len = sizeof(ss);
     if (srt_getpeername(sock, reinterpret_cast<sockaddr*>(&ss), &len) == SRT_ERROR) return {};
@@ -130,7 +134,16 @@ std::string peer_address(SRTSOCKET sock) {
         inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof(host));
         port = ntohs(a->sin6_port);
     }
-    return std::string(host) + ":" + std::to_string(port);
+    return {host, port};
 }
+} // namespace
+
+std::string peer_address(SRTSOCKET sock) {
+    const auto [host, port] = peer_endpoint(sock);
+    if (host.empty()) return {};
+    return host + ":" + std::to_string(port);
+}
+
+std::string peer_ip(SRTSOCKET sock) { return peer_endpoint(sock).first; }
 
 } // namespace relay::protocols::srt

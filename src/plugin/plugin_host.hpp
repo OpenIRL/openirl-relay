@@ -54,6 +54,9 @@ public:
 
     // Scan `dir` for *.json descriptors and run the load sequence on each.
     // `allow`: optional explicit allow-list of plugin ids (config).
+    // scan_and_load, reconcile and unload_all run one at a time: at start the
+    // activation thread reconciles while the main thread still scans, and
+    // both must not load the same plugin.
     void scan_and_load(const std::string& dir, const std::vector<std::string>& allow);
 
     // Re-evaluate after a lease change: unload plugins whose entitlement
@@ -77,11 +80,13 @@ public:
 private:
     bool entitled(const Descriptor& d) const;
     void unload_locked(LoadedPlugin& p);
+    void scan_and_load_serialized(const std::string& dir, const std::vector<std::string>& allow);
 
     std::vector<license::TrustedKey> keys_;
     std::shared_ptr<license::LicenseContext> license_;
     const RelayHostApi* host_api_;
 
+    std::mutex scan_mutex_; // serializes scan_and_load / reconcile / unload_all
     mutable std::mutex mutex_;
     std::vector<LoadedPlugin> loaded_;
     std::function<void(const std::string&)> unload_hook_;

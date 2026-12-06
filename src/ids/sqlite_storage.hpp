@@ -30,6 +30,11 @@ public:
     bool delete_api_key(std::int64_t id) override;
     void touch_api_key(std::int64_t id, const std::string& used_at) override;
 
+    std::optional<std::string> load_plugin_settings(const std::string& plugin_id) override;
+    bool store_plugin_settings(const std::string& plugin_id,
+                               const std::optional<std::string>& document,
+                               const std::string& updated_at) override;
+
 private:
     void migrate();
     void exec(const char* sql);

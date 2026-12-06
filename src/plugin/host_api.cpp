@@ -2,9 +2,12 @@
 
 #include "util/log.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -289,9 +292,10 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& remote_addr) override {
+               const std::string& ingest_key, const std::string& remote_addr) override {
         if (!vt_.admit) return true;
-        return vt_.admit(self_, direction.c_str(), key.c_str(), remote_addr.c_str()) == 0;
+        return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(),
+                         remote_addr.c_str()) == 0;
     }
 
 private:
@@ -409,8 +413,14 @@ struct HostApiTrampolines {
     }
 
     static int authorize_ingest(const char* key, const char* description, RelayStream** out) {
+        return authorize_ingest_from(key, description, nullptr, out);
+    }
+
+    static int authorize_ingest_from(const char* key, const char* description,
+                                     const char* remote_addr, RelayStream** out) {
         if (!key || !out) return RELAY_DENY_NOT_FOUND;
-        auto result = self().registry_.acquire_ingest(key, description ? description : "plugin");
+        auto result = self().registry_.acquire_ingest(key, description ? description : "plugin",
+                                                      remote_addr ? remote_addr : "");
         if (!result.stream) return deny_code(result.reason);
         auto* w = new StreamWrapper{std::move(result.stream), true, ""};
         *out = reinterpret_cast<RelayStream*>(w);
@@ -470,8 +480,13 @@ struct HostApiTrampolines {
     }
 
     static int authorize_egress(const char* key, RelayStream** out) {
+        return authorize_egress_from(key, nullptr, out);
+    }
+
+    static int authorize_egress_from(const char* key, const char* remote_addr,
+                                     RelayStream** out) {
         if (!key || !out) return RELAY_DENY_NOT_FOUND;
-        auto result = self().registry_.acquire_egress(key);
+        auto result = self().registry_.acquire_egress(key, remote_addr ? remote_addr : "");
         if (!result.stream) return deny_code(result.reason);
         auto* w = new StreamWrapper{std::move(result.stream), false, key};
         *out = reinterpret_cast<RelayStream*>(w);
@@ -509,6 +524,66 @@ struct HostApiTrampolines {
         if (!consumer) return 0;
         return reinterpret_cast<ConsumerWrapper*>(consumer)->consumer->lag_events();
     }
+
+    // ---- per-plugin settings ------------------------------------------------
+    // The plugin id comes from the init() scope (the manifest the host itself
+    // loaded and verified) and is bound to a random handle; later calls carry
+    // only that handle. No call accepts an id, so one plugin cannot name
+    // another's document.
+
+    static RelaySettings* settings_open() {
+        auto& b = self();
+        auto logger = log::for_component("plugin");
+        if (t_initializing_plugin.empty()) {
+            logger->error("settings_open: only valid during plugin init()");
+            return nullptr;
+        }
+        if (!b.callbacks_.on_settings_load || !b.callbacks_.on_settings_store) return nullptr;
+        std::lock_guard lock(b.settings_mutex_);
+        if (auto it = b.settings_by_plugin_.find(t_initializing_plugin);
+            it != b.settings_by_plugin_.end())
+            return reinterpret_cast<RelaySettings*>(it->second);
+        static std::random_device rd;
+        std::uintptr_t token = 0;
+        do {
+            token = (static_cast<std::uintptr_t>(rd()) << 32) ^ rd();
+        } while (token == 0 || b.settings_issued_.count(token) != 0);
+        b.settings_issued_.insert(token);
+        b.settings_handles_.emplace(token, t_initializing_plugin);
+        b.settings_by_plugin_.emplace(t_initializing_plugin, token);
+        return reinterpret_cast<RelaySettings*>(token);
+    }
+
+    static const char* settings_load(RelaySettings* handle) {
+        auto& b = self();
+        const auto owner = b.settings_owner(handle);
+        if (!owner) return nullptr;
+        auto doc = b.callbacks_.on_settings_load(*owner);
+        if (!doc) return nullptr;
+        thread_local std::string value;
+        value = std::move(*doc);
+        return value.c_str();
+    }
+
+    static int settings_store(RelaySettings* handle, const char* json) {
+        auto& b = self();
+        const auto owner = b.settings_owner(handle);
+        if (!owner) return -1;
+        auto logger = log::for_component("plugin");
+        if (!json) return b.callbacks_.on_settings_store(*owner, std::nullopt) ? 0 : -1;
+        const std::size_t len = std::strlen(json);
+        if (len > HostApiBridge::kMaxSettingsBytes) {
+            logger->error("settings_store {}: document of {} bytes exceeds {}", *owner, len,
+                          HostApiBridge::kMaxSettingsBytes);
+            return -1;
+        }
+        const auto parsed = nlohmann::json::parse(json, json + len, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            logger->error("settings_store {}: not a JSON object", *owner);
+            return -1;
+        }
+        return b.callbacks_.on_settings_store(*owner, parsed.dump()) ? 0 : -1;
+    }
 };
 
 HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
@@ -536,10 +611,33 @@ HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
     api_.kick_stream = &HostApiTrampolines::kick_stream;
     api_.advertise_endpoint = &HostApiTrampolines::advertise_endpoint;
     api_.consumer_lag_events = &HostApiTrampolines::consumer_lag_events;
+    api_.settings_open = &HostApiTrampolines::settings_open;
+    api_.settings_load = &HostApiTrampolines::settings_load;
+    api_.settings_store = &HostApiTrampolines::settings_store;
+    api_.authorize_ingest_from = &HostApiTrampolines::authorize_ingest_from;
+    api_.authorize_egress_from = &HostApiTrampolines::authorize_egress_from;
 }
 
 HostApiBridge::~HostApiBridge() {
     if (instance_ == this) instance_ = nullptr;
+}
+
+std::optional<std::string> HostApiBridge::settings_owner(RelaySettings* handle) {
+    std::lock_guard lock(settings_mutex_);
+    auto it = settings_handles_.find(reinterpret_cast<std::uintptr_t>(handle));
+    if (it == settings_handles_.end()) {
+        log::for_component("plugin")->error("settings: rejected an unknown or revoked handle");
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+void HostApiBridge::revoke_settings(const std::string& plugin_id) {
+    std::lock_guard lock(settings_mutex_);
+    auto it = settings_by_plugin_.find(plugin_id);
+    if (it == settings_by_plugin_.end()) return;
+    settings_handles_.erase(it->second); // the token stays in settings_issued_
+    settings_by_plugin_.erase(it);
 }
 
 } // namespace relay::plugin

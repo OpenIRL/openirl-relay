@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS api_keys (
   last_used_at TEXT,
   disabled     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS plugin_settings (
+  plugin_id   TEXT PRIMARY KEY,
+  document    TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
 )sql");
 }
 
@@ -251,6 +256,41 @@ void SqliteStorage::touch_api_key(std::int64_t id, const std::string& used_at) {
         s.step();
     } catch (const std::exception& e) {
         log::for_component("ids")->warn("touch_api_key failed: {}", e.what());
+    }
+}
+
+std::optional<std::string> SqliteStorage::load_plugin_settings(const std::string& plugin_id) {
+    std::lock_guard lock(mutex_);
+    try {
+        Stmt q(db_, "SELECT document FROM plugin_settings WHERE plugin_id = ?");
+        q.bind_text(1, plugin_id);
+        if (q.step() == SQLITE_ROW) return q.column_text(0);
+    } catch (const std::exception& e) {
+        log::for_component("ids")->error("load_plugin_settings {}: {}", plugin_id, e.what());
+    }
+    return std::nullopt;
+}
+
+bool SqliteStorage::store_plugin_settings(const std::string& plugin_id,
+                                          const std::optional<std::string>& document,
+                                          const std::string& updated_at) {
+    std::lock_guard lock(mutex_);
+    try {
+        if (!document) {
+            Stmt s(db_, "DELETE FROM plugin_settings WHERE plugin_id = ?");
+            s.bind_text(1, plugin_id);
+            return s.step() == SQLITE_DONE;
+        }
+        Stmt s(db_, "INSERT INTO plugin_settings (plugin_id, document, updated_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT(plugin_id) DO UPDATE SET "
+                    "document = excluded.document, updated_at = excluded.updated_at");
+        s.bind_text(1, plugin_id);
+        s.bind_text(2, *document);
+        s.bind_text(3, updated_at);
+        return s.step() == SQLITE_DONE;
+    } catch (const std::exception& e) {
+        log::for_component("ids")->error("store_plugin_settings {}: {}", plugin_id, e.what());
+        return false;
     }
 }
 

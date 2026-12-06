@@ -196,7 +196,8 @@ TEST(StreamRegistry, TeardownAfterGrace) {
 namespace {
 
 struct DenyAll : core::AdmissionFilter {
-    bool admit(const std::string&, const std::string&, const std::string&) override {
+    bool admit(const std::string&, const std::string&, const std::string&,
+               const std::string&) override {
         return false;
     }
 };

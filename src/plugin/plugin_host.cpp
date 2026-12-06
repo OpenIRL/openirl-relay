@@ -275,6 +275,12 @@ bool PluginHost::load_one(const Descriptor& d) {
 }
 
 void PluginHost::scan_and_load(const std::string& dir, const std::vector<std::string>& allow) {
+    std::lock_guard serialize(scan_mutex_);
+    scan_and_load_serialized(dir, allow);
+}
+
+void PluginHost::scan_and_load_serialized(const std::string& dir,
+                                          const std::vector<std::string>& allow) {
     auto logger = log::for_component("plugin");
     std::error_code ec;
     if (dir.empty() || !fs::is_directory(dir, ec)) {
@@ -322,6 +328,7 @@ void PluginHost::scan_and_load(const std::string& dir, const std::vector<std::st
 }
 
 void PluginHost::reconcile(const std::string& dir, const std::vector<std::string>& allow) {
+    std::lock_guard serialize(scan_mutex_);
     // Unload plugins whose entitlements lapsed...
     std::vector<LoadedPlugin> lapsed;
     {
@@ -340,7 +347,7 @@ void PluginHost::reconcile(const std::string& dir, const std::vector<std::string
     }
     for (auto& p : lapsed) unload_locked(p);
     // ...then pick up newly entitled ones.
-    scan_and_load(dir, allow);
+    scan_and_load_serialized(dir, allow);
 }
 
 void PluginHost::unload_locked(LoadedPlugin& p) {
@@ -356,6 +363,7 @@ void PluginHost::set_unload_hook(std::function<void(const std::string&)> hook) {
 }
 
 void PluginHost::unload_all() {
+    std::lock_guard serialize(scan_mutex_);
     std::vector<LoadedPlugin> plugins;
     {
         std::lock_guard lock(mutex_);

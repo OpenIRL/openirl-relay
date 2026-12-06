@@ -105,7 +105,7 @@ buffer_max_ms = 5000
 profile = "main"
 
 [plugins.webhooks]
-url = "https://example.test/hook"
+timeout_ms = 5000
 )",
                                &warnings);
 
@@ -113,7 +113,7 @@ url = "https://example.test/hook"
     EXPECT_EQ(c.plugins.settings.at("plugins.ingest_rist.buffer_min_ms"), "1000");
     EXPECT_EQ(c.plugins.settings.at("plugins.ingest_rist.buffer_max_ms"), "5000");
     EXPECT_EQ(c.plugins.settings.at("plugins.ingest_rist.profile"), "main");
-    EXPECT_EQ(c.plugins.settings.at("plugins.webhooks.url"), "https://example.test/hook");
+    EXPECT_EQ(c.plugins.settings.at("plugins.webhooks.timeout_ms"), "5000");
     EXPECT_TRUE(warnings.empty()) << "plugin sections must not warn as unknown";
 }
 

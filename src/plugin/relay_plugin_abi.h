@@ -28,6 +28,8 @@ extern "C" {
 /* Opaque handles owned by the host. */
 typedef struct RelayStream RelayStream;
 typedef struct RelayConsumer RelayConsumer;
+/* A plugin's own settings document (RelayHostApi::settings_open). */
+typedef struct RelaySettings RelaySettings;
 
 /* Typed denials (mirror of core::DenyReason). */
 #define RELAY_DENY_NOT_FOUND      1
@@ -141,14 +143,20 @@ typedef struct RelayApiRouteVtable {
 } RelayApiRouteVtable;
 
 /* Admission filter (feature-access-control): consulted at the adapter
- * admission point, BEFORE authorize_* succeeds, so a denied origin never opens
- * a Stream. `direction` is "ingest" or "egress"; `remote_addr` is the peer IP
- * ("" if the adapter did not supply one). Return 0 to allow, non-zero to deny
- * (fail closed). Filters run in registration order; the first deny wins. */
+ * admission point once the key is resolved and BEFORE a Stream is opened or a
+ * player attached, so a denied origin never gets in. `direction` is "ingest"
+ * or "egress"; `key` is the key the client presented; `ingest_key` is the
+ * stream it resolves to (the ingest key itself for a publisher, the mapped
+ * stream for a player key; "" when the key is unknown); `remote_addr` is the
+ * peer IP alone, IPv4 dotted or IPv6 text without a port ("" if the adapter
+ * did not supply one — see authorize_ingest_from / authorize_egress_from).
+ * Return 0 to allow, non-zero to deny (fail closed). Filters run in
+ * registration order; the first deny wins. A denied client is answered
+ * RELAY_DENY_NOT_AUTHORIZED whether its key exists or not. */
 typedef struct RelayAdmissionVtable {
     void* (*create)(void);
     void (*destroy)(void* self);
-    int (*admit)(void* self, const char* direction, const char* key,
+    int (*admit)(void* self, const char* direction, const char* key, const char* ingest_key,
                  const char* remote_addr);
 } RelayAdmissionVtable;
 
@@ -266,6 +274,38 @@ typedef struct RelayHostApi {
      * count grows across a consumer_next call, the skipped data lies right
      * before the bytes that call returned. */
     uint64_t (*consumer_lag_events)(RelayConsumer* consumer);
+
+    /* Persistent settings: what an operator changes at runtime (through the
+     * plugin's own management routes, e.g. from the console), as opposed to
+     * the static config_get view. Every plugin owns exactly ONE document, a
+     * JSON object the host persists (the Relay in SQLite) under the plugin's
+     * manifest id. No call takes an id or a key path: a plugin reaches its
+     * own document only, never another plugin's.
+     *
+     * settings_open: only during the plugin's init(); returns the handle bound
+     * to that plugin, the same one on every call within one init(). NULL
+     * outside init() or when the host cannot persist settings. The handle stays
+     * valid until the plugin is unloaded; a reloaded plugin opens a new one,
+     * and any other handle (stale, foreign, made up) is rejected. */
+    RelaySettings* (*settings_open)(void);
+    /* The stored document, or NULL when none is stored (or the handle is
+     * rejected). Valid until the next settings_load on the same thread. */
+    const char* (*settings_load)(RelaySettings* settings);
+    /* Replace the document with `json`, a JSON object of at most 1 MiB, or
+     * delete it when `json` is NULL. 0 = durably stored/deleted; non-zero =
+     * nothing changed (rejected handle, not a JSON object, too large, or a
+     * storage error). */
+    int (*settings_store)(RelaySettings* settings, const char* json);
+
+    /* authorize_ingest / authorize_egress plus the peer's IP address, which
+     * the admission filters (feature-access-control) match on: IPv4 dotted
+     * or IPv6 text, no port; NULL or "" when unknown. An adapter that knows
+     * its peer's address uses these, so access rules cover its protocol;
+     * without an address, allow-lists fail closed and deny-lists cannot
+     * match. Same results as the calls without an address. */
+    int (*authorize_ingest_from)(const char* key, const char* description,
+                                 const char* remote_addr, RelayStream** out);
+    int (*authorize_egress_from)(const char* key, const char* remote_addr, RelayStream** out);
 } RelayHostApi;
 
 /* ---- the single exported entry point ------------------------------------ */

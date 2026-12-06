@@ -1,4 +1,5 @@
 // SRT ingest -> registry -> SRT egress over loopback with real libsrt sockets.
+#include "core/observer.hpp"
 #include "core/stream_registry.hpp"
 #include "ids/id_registry.hpp"
 #include "protocols/srt/srt_egress.hpp"
@@ -14,6 +15,7 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -213,4 +215,40 @@ TEST(SrtEndToEnd, KickDisconnectsThePublisher) {
     const std::vector<char> payload = numbered_payload(1);
     srt_sendmsg(publisher.sock, payload.data(), static_cast<int>(payload.size()), -1, 1);
     EXPECT_TRUE(publisher.dropped_within(8s));
+}
+
+namespace {
+
+// Records the address admission saw per direction.
+struct AddrRecorder : core::AdmissionFilter {
+    std::mutex mutex;
+    std::vector<std::string> seen;
+    bool admit(const std::string& direction, const std::string&, const std::string&,
+               const std::string& remote_addr) override {
+        std::lock_guard lock(mutex);
+        seen.push_back(direction + " " + remote_addr);
+        return true;
+    }
+};
+
+} // namespace
+
+// Regression: SRT handed "ip:port" to the admission filters, which match on
+// the IP alone, so access-control rules never matched an SRT peer.
+TEST(SrtEndToEnd, AdmissionSeesThePeerIpWithoutAPort) {
+    Relay relay;
+    auto recorder = std::make_shared<AddrRecorder>();
+    relay.registry.add_admission_filter(recorder);
+    SrtClient publisher;
+    ASSERT_TRUE(publisher.connect(relay.ingest_port, "live_a"));
+    ASSERT_TRUE(relay.live("live_a"));
+    SrtClient player;
+    ASSERT_TRUE(player.connect(relay.egress_port, "play_a"));
+    ASSERT_TRUE(test::wait_until([&] {
+        std::lock_guard lock(recorder->mutex);
+        return recorder->seen.size() >= 2;
+    }));
+    std::lock_guard lock(recorder->mutex);
+    EXPECT_EQ(recorder->seen,
+              (std::vector<std::string>{"ingest 127.0.0.1", "egress 127.0.0.1"}));
 }

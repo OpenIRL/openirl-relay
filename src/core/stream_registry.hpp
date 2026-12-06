@@ -94,6 +94,7 @@ private:
     void janitor_loop();
     void emit_stats_samples();
     bool admit(const std::string& direction, const std::string& key,
+               const std::string& ingest_key,
                const std::string& remote_addr);
 
     const Options opts_;

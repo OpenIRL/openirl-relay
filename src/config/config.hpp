@@ -1,5 +1,5 @@
 // Typed server configuration, loaded from TOML.
-// Static config only — dynamic state lives in SQLite.
+// Static config only — dynamic state (plugin settings included) lives in SQLite.
 #pragma once
 
 #include <cstdint>
@@ -60,7 +60,9 @@ struct PluginsConfig {
     // and kept as strings — the relay does not know any plugin's schema, it
     // only forwards. Reaches plugins verbatim through RelayHostApi::config_get.
     // NOTE: this view is shared by every loaded plugin, so a secret placed here
-    // (webhooks.secret, cms_worker.worker_token) is readable by all of them.
+    // (cms_worker.worker_token) is readable by all of them. Runtime settings,
+    // secrets included, belong in the plugin's own settings document
+    // (RelayHostApi::settings_open), which no other plugin can reach.
     std::map<std::string, std::string> settings;
 };
 

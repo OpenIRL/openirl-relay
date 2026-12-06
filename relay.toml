@@ -52,6 +52,10 @@ dir = "/usr/lib/relay/plugins"
 # charge of its own defaults.
 # NOTE: this view is shared by every loaded plugin, so do not put a secret in
 # one plugin's section that the others must not see.
+# Static config only (ports, tuning, paths). What is changed during operation,
+# e.g. access-control rules or webhooks, is each plugin's own
+# runtime settings document: stored in the database, visible to that plugin
+# only, and edited in OpenIRL Console.
 
 # RIST ingest (openirl.ingest.rist)
 [plugins.ingest_rist]

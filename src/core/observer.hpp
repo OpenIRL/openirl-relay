@@ -61,14 +61,17 @@ using ApiRouteHandler = std::function<ApiResponse(const ApiRequest&)>;
 
 // --- admission filter (feature-access-control) -------------------------------
 
-// Consulted before authorize_* at the adapter admission point. Return true to
-// allow. Registered filters run in order; the first deny wins (fail closed).
+// Consulted at the adapter admission point, before a Stream is opened or a
+// player attached. Return true to allow. Registered filters run in order; the
+// first deny wins (fail closed).
 class AdmissionFilter {
 public:
     virtual ~AdmissionFilter() = default;
-    // direction is "ingest" or "egress"; remote_addr is "" when unknown.
+    // direction is "ingest" or "egress"; key is what the client presented;
+    // ingest_key is the stream it resolves to ("" when the key is unknown);
+    // remote_addr is the peer IP without a port ("" when unknown).
     virtual bool admit(const std::string& direction, const std::string& key,
-                       const std::string& remote_addr) = 0;
+                       const std::string& ingest_key, const std::string& remote_addr) = 0;
 };
 
 // Thread-safe fan-out to all registered observers. Held by the engine; passed

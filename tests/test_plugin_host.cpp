@@ -11,8 +11,10 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 using namespace relay;
 using nlohmann::json;
@@ -184,6 +186,28 @@ TEST_F(PluginHost, ReconcileUnloadsOnLapse) {
     f.license->drop_lease("expired");
     host->reconcile(f.dir.string(), {});
     EXPECT_TRUE(host->loaded().empty());
+}
+
+// At start the activation thread reconciles as soon as the lease arrives while
+// the main thread still runs its first scan. Every plugin must still load
+// once: a second copy would start its listeners twice ("address in use").
+TEST_F(PluginHost, ConcurrentScansLoadEachPluginOnce) {
+    Fixture f;
+    f.grant_entitlement();
+    f.stage();
+    auto host = f.host();
+    std::atomic<int> ready{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i)
+        threads.emplace_back([&, i] {
+            ++ready;
+            while (ready < 8) std::this_thread::yield();
+            if (i % 2) host->reconcile(f.dir.string(), {});
+            else host->scan_and_load(f.dir.string(), {});
+        });
+    for (auto& t : threads) t.join();
+    EXPECT_EQ(host->loaded().size(), 1u);
+    host->unload_all();
 }
 
 // A plugin's registrations outlive the call that made them; unloading must
