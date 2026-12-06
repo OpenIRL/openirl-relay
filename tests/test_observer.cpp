@@ -370,7 +370,7 @@ namespace {
 struct BlockAddrFilter : core::AdmissionFilter {
     std::string blocked;
     int calls = 0;
-    bool admit(const std::string& direction, const std::string&,
+    bool admit(const std::string& direction, const std::string&, const std::string&,
                const std::string& remote_addr) override {
         ++calls;
         if (direction == "egress" && remote_addr == blocked) return false;
@@ -417,17 +417,94 @@ TEST(HostApiAdmissionWrapper, ForwardsAndFailsClosed) {
     static int last_calls = 0;
     vt.create = [] { return static_cast<void*>(new S()); };
     vt.destroy = [](void* s) { delete static_cast<S*>(s); };
-    vt.admit = [](void* s, const char* dir, const char*, const char* addr) -> int {
+    vt.admit = [](void* s, const char* dir, const char*, const char*, const char* addr) -> int {
         static_cast<S*>(s)->calls++;
         last_calls = static_cast<S*>(s)->calls;
         // Deny ingest from 1.2.3.4.
         return (std::string(dir) == "ingest" && std::string(addr) == "1.2.3.4") ? 1 : 0;
     };
     auto filter = plugin::wrap_admission_vtable(vt);
-    EXPECT_FALSE(filter->admit("ingest", "k", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("egress", "k", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("ingest", "k", "9.9.9.9"));
+    EXPECT_FALSE(filter->admit("ingest", "k", "k", "1.2.3.4"));
+    EXPECT_TRUE(filter->admit("egress", "k", "s", "1.2.3.4"));
+    EXPECT_TRUE(filter->admit("ingest", "k", "k", "9.9.9.9"));
     EXPECT_EQ(last_calls, 3);
+}
+
+namespace {
+
+// Records what admission saw; denies one address in both directions.
+struct RecordingFilter : core::AdmissionFilter {
+    std::vector<std::string> seen; // "direction key ingest_key addr"
+    bool admit(const std::string& direction, const std::string& key,
+               const std::string& ingest_key, const std::string& remote_addr) override {
+        seen.push_back(direction + " " + key + " " + ingest_key + " " + remote_addr);
+        return remote_addr != "203.0.113.9";
+    }
+};
+
+} // namespace
+
+// Plugin adapters (RTMP, RIST) hand the peer IP to the host, and admission
+// filters see it exactly as SRT's does; the calls without an address still
+// pass "" (unknown).
+TEST(HostApiAdmission, PluginAdaptersPassThePeerAddress) {
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    auto filter = std::make_shared<RecordingFilter>();
+    registry.add_admission_filter(filter);
+    plugin::HostApiBridge bridge(registry, {}, {});
+    const RelayHostApi* api = bridge.api();
+    ASSERT_NE(api->authorize_ingest_from, nullptr);
+    ASSERT_NE(api->authorize_egress_from, nullptr);
+
+    RelayStream* stream = nullptr;
+    EXPECT_NE(api->authorize_ingest_from("live_a", "RTMP publisher", "203.0.113.9", &stream), 0);
+    EXPECT_EQ(stream, nullptr);
+    EXPECT_FALSE(registry.find_live("live_a"));
+    EXPECT_NE(api->authorize_egress_from("play_a", "203.0.113.9", &stream), 0);
+
+    ASSERT_EQ(api->authorize_ingest_from("live_a", "RTMP publisher", "198.51.100.1", &stream), 0);
+    ASSERT_NE(stream, nullptr);
+    RelayStream* player = nullptr;
+    ASSERT_EQ(api->authorize_egress_from("play_a", "2001:db8::1", &player), 0);
+    api->stream_release(player);
+    api->stream_release(stream);
+
+    RelayStream* unknown = nullptr;
+    ASSERT_EQ(api->authorize_ingest_from("live_a", "RIST publisher", nullptr, &unknown), 0);
+    api->stream_release(unknown);
+    ASSERT_EQ(api->authorize_ingest("live_a", "old call", &unknown), 0);
+    api->stream_release(unknown);
+
+    EXPECT_EQ(filter->seen, (std::vector<std::string>{
+                                "ingest live_a live_a 203.0.113.9",
+                                "egress play_a live_a 203.0.113.9",
+                                "ingest live_a live_a 198.51.100.1",
+                                "egress play_a live_a 2001:db8::1", "ingest live_a live_a ",
+                                "ingest live_a live_a "}));
+}
+
+// The filter learns which stream a key belongs to (a player key resolves to
+// its stream), so per-stream rules work for players too. A key that does not
+// resolve reaches the filter with no stream, and a client the filter denies is
+// told "not authorized" whether its key exists or not.
+TEST(StreamRegistryAdmission, FilterSeesTheStreamAndHidesKeyValidity) {
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    auto filter = std::make_shared<RecordingFilter>();
+    registry.add_admission_filter(filter);
+
+    EXPECT_EQ(registry.acquire_egress("play_a", "198.51.100.1").reason,
+              core::DenyReason::kNotLive);
+    EXPECT_EQ(registry.acquire_ingest("live_nope", "t", "198.51.100.1").reason,
+              core::DenyReason::kNotFound);
+    EXPECT_EQ(registry.acquire_ingest("live_nope", "t", "203.0.113.9").reason,
+              core::DenyReason::kNotAuthorized);
+    EXPECT_EQ(registry.acquire_egress("play_nope", "203.0.113.9").reason,
+              core::DenyReason::kNotAuthorized);
+    EXPECT_EQ(filter->seen,
+              (std::vector<std::string>{"egress play_a live_a 198.51.100.1",
+                                        "ingest live_nope  198.51.100.1",
+                                        "ingest live_nope  203.0.113.9",
+                                        "egress play_nope  203.0.113.9"}));
 }
 
 TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {

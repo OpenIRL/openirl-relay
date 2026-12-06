@@ -6,6 +6,7 @@
 #include "protocols/srt/srt_ingest.hpp"
 #include "protocols/srtla/srtla_ingest.hpp"
 #include "util/log.hpp"
+#include "util/time.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -174,6 +175,21 @@ void Engine::start(const CredentialInput& credential) {
         }
         register_endpoint(std::move(endpoint));
     };
+    // Each plugin's settings document; the id is the one the bridge bound the
+    // handle to. A change is a management-plane mutation, so it reaches the
+    // audit trail like a stream or key change.
+    callbacks.on_settings_load = [this](const std::string& plugin_id) {
+        return storage_->load_plugin_settings(plugin_id);
+    };
+    callbacks.on_settings_store = [this](const std::string& plugin_id,
+                                         const std::optional<std::string>& document) {
+        if (!storage_->store_plugin_settings(plugin_id, document, util::iso8601_now()))
+            return false;
+        observers_.admin_action("api", document ? "plugin.settings.update"
+                                                : "plugin.settings.delete",
+                                plugin_id);
+        return true;
+    };
     host_api_ = std::make_unique<plugin::HostApiBridge>(*registry_, flatten_config(),
                                                         std::move(callbacks));
 
@@ -334,6 +350,7 @@ void Engine::release_plugin(const std::string& plugin_id) {
     if (r.authorizer && registry_->authorizer() == r.authorizer) registry_->set_authorizer(ids_);
     for (const auto& [protocol, direction] : r.endpoints) unregister_endpoint(protocol, direction);
     plugin_routes_.remove_plugin(plugin_id);
+    if (host_api_) host_api_->revoke_settings(plugin_id);
 }
 
 bool Engine::register_plugin_route(const std::string& plugin_id, const std::string& method,

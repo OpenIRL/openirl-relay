@@ -9,10 +9,14 @@
 #include "core/stream_registry.hpp"
 #include "plugin/relay_plugin_abi.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 
 namespace relay::plugin {
@@ -40,6 +44,15 @@ public:
             on_register_admission_filter;
         // Validated before the call (RelayHostApi::advertise_endpoint).
         std::function<void(core::PublicEndpoint)> on_advertise_endpoint;
+        // Persistence of the plugins' settings documents (settings_open/
+        // load/store). The bridge only ever passes the id the handle is bound
+        // to — never one a plugin supplied. Unset: settings_open returns NULL.
+        std::function<std::optional<std::string>(const std::string& plugin_id)>
+            on_settings_load;
+        // nullopt deletes; validated as a JSON object before the call.
+        std::function<bool(const std::string& plugin_id,
+                           const std::optional<std::string>& document)>
+            on_settings_store;
     };
 
     HostApiBridge(core::StreamRegistry& registry,
@@ -51,8 +64,24 @@ public:
 
     const RelayHostApi* api() const { return &api_; }
 
+    // Invalidates the settings handle of an unloaded plugin; a reload opens a
+    // new one. Handle values are never reused.
+    void revoke_settings(const std::string& plugin_id);
+
+    // Largest settings document a plugin may store.
+    static constexpr std::size_t kMaxSettingsBytes = 1024 * 1024;
+
 private:
     static HostApiBridge* instance_;
+
+    // Settings handles: random, never-reused tokens. The token is the only
+    // thing a plugin holds; the plugin id it maps to is set by the host from
+    // the init() scope and cannot be chosen by the plugin.
+    std::mutex settings_mutex_;
+    std::map<std::uintptr_t, std::string> settings_handles_;      // live token -> plugin id
+    std::map<std::string, std::uintptr_t> settings_by_plugin_;    // plugin id -> live token
+    std::set<std::uintptr_t> settings_issued_;                    // every token ever issued
+    std::optional<std::string> settings_owner(RelaySettings* handle);
 
     core::StreamRegistry& registry_;
     const std::map<std::string, std::string> config_;

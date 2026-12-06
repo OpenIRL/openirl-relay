@@ -157,6 +157,25 @@ public:
             if (k.id == id) k.last_used_at = used_at;
     }
 
+    std::optional<std::string> load_plugin_settings(const std::string& plugin_id) override {
+        auto it = plugin_settings.find(plugin_id);
+        if (it == plugin_settings.end()) return std::nullopt;
+        return it->second;
+    }
+
+    bool store_plugin_settings(const std::string& plugin_id,
+                               const std::optional<std::string>& document,
+                               const std::string& /*updated_at*/) override {
+        if (fail_writes) return false;
+        if (document)
+            plugin_settings[plugin_id] = *document;
+        else
+            plugin_settings.erase(plugin_id);
+        return true;
+    }
+
+    std::map<std::string, std::string> plugin_settings; // plugin id -> document
+
 private:
     std::int64_t next_id_ = 1;
     std::vector<ids::StreamMappingRow> mappings_;

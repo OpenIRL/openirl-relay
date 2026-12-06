@@ -7,6 +7,28 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Plugins can keep runtime settings: one JSON document per plugin, stored in
+  the database and editable through the plugin's own management routes, e.g.
+  from OpenIRL Console. A plugin reaches only its own document. Every change is
+  recorded in the audit trail (`plugin.settings.update`/`.delete`).
+- Protocol plugins can pass the client's IP when they authorize a key
+  (`authorize_ingest_from`/`authorize_egress_from`), so access rules also
+  apply to RTMP and RIST.
+- Admission filters learn which stream a key belongs to, so access rules can
+  be set per stream, player keys included.
+
+### Fixed
+
+- SRT and SRTLA passed `ip:port` to admission filters, which match on the IP
+  alone, so access rules never matched an SRT client.
+
+### Changed
+
+- A key is now resolved before the admission filters run. A client they block
+  is still answered "not authorized", whether its key exists or not.
+
 ## [2.0.1] - 2026-12-06
 
 ### Changed

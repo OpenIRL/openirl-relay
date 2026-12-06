@@ -109,7 +109,7 @@ void SrtEgressAdapter::accept_loop() {
             continue;
         }
 
-        auto acquired = registry_.acquire_egress(normalized->key, peer_address(sock));
+        auto acquired = registry_.acquire_egress(normalized->key, peer_ip(sock));
         if (!acquired.stream) {
             // Players retrying an offline stream or a revoked key are expected
             // — keep that off the default log level.

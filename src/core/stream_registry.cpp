@@ -43,27 +43,30 @@ void StreamRegistry::remove_admission_filter(const std::shared_ptr<AdmissionFilt
     std::erase(admission_, filter);
 }
 
-// Run admission filters (feature-access-control) before the authorizer; the
-// first deny wins, fail closed. Returns true when admission passes.
+// Run admission filters (feature-access-control) once the key is resolved and
+// before anything is opened; the first deny wins, fail closed. Returns true
+// when admission passes. A denied origin always gets kNotAuthorized, whether
+// its key was valid or not, so admission never tells a blocked client which
+// keys exist.
 bool StreamRegistry::admit(const std::string& direction, const std::string& key,
-                           const std::string& remote_addr) {
+                           const std::string& ingest_key, const std::string& remote_addr) {
     std::vector<std::shared_ptr<AdmissionFilter>> filters;
     {
         std::lock_guard lock(mutex_);
         filters = admission_;
     }
     for (const auto& f : filters)
-        if (!f->admit(direction, key, remote_addr)) return false;
+        if (!f->admit(direction, key, ingest_key, remote_addr)) return false;
     return true;
 }
 
 AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
                                                    const std::string& description,
                                                    const std::string& remote_addr) {
-    if (!admit("ingest", key, remote_addr))
-        return {nullptr, DenyReason::kNotAuthorized};
     auto auth = authorizer();
     const IngestAuth decision = auth->authorize_ingest(key);
+    if (!admit("ingest", key, decision.allowed ? decision.ingest_key : "", remote_addr))
+        return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};
 
     std::shared_ptr<Stream> stream;
@@ -101,9 +104,9 @@ void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {
 
 AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
                                                    const std::string& remote_addr) {
-    if (!admit("egress", key, remote_addr))
-        return {nullptr, DenyReason::kNotAuthorized};
     const EgressAuth decision = authorizer()->authorize_egress(key);
+    if (!admit("egress", key, decision.allowed ? decision.ingest_key : "", remote_addr))
+        return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};
 
     std::shared_ptr<Stream> stream = find_live(decision.ingest_key);

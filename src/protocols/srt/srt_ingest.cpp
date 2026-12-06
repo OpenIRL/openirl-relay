@@ -118,7 +118,7 @@ void SrtIngestAdapter::accept_loop() {
 
         const std::string peer = peer_address(sock);
         auto acquired =
-            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer);
+            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock));
         if (!acquired.stream) {
             logger->warn("rejecting publisher {} for key '{}': {}", peer, normalized->key,
                          core::deny_reason_name(acquired.reason));

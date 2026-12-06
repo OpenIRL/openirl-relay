@@ -1,4 +1,4 @@
-// Storage interface for key mappings + API keys.
+// Storage interface for key mappings, API keys and plugin settings.
 // SQLite in production; an in-memory fake for tests.
 #pragma once
 
@@ -42,6 +42,14 @@ public:
     virtual bool insert_api_key(const ApiKeyRow& row, std::int64_t* id_out) = 0;
     virtual bool delete_api_key(std::int64_t id) = 0;
     virtual void touch_api_key(std::int64_t id, const std::string& used_at) = 0;
+
+    // --- plugin settings: one JSON document per plugin id ---
+    // nullopt when the plugin has none (or on a read error, which is logged).
+    virtual std::optional<std::string> load_plugin_settings(const std::string& plugin_id) = 0;
+    // Upsert; nullopt deletes. false on a storage error (nothing changed).
+    virtual bool store_plugin_settings(const std::string& plugin_id,
+                                       const std::optional<std::string>& document,
+                                       const std::string& updated_at) = 0;
 };
 
 } // namespace relay::ids
