@@ -19,6 +19,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern char** environ;
@@ -41,20 +42,30 @@ int free_port(int type) {
     return ntohs(addr.sin_port);
 }
 
+// Two different free ports of the same type.
+std::pair<int, int> free_port_pair(int type) {
+    const int first = free_port(type);
+    int second = free_port(type);
+    while (second == first) second = free_port(type);
+    return {first, second};
+}
+
 struct RelayProcess {
     fs::path dir = fs::temp_directory_path() /
                    ("relay-process-test-" + relay::util::to_hex(relay::util::random_bytes(8)));
     fs::path config = dir / "relay.toml";
     fs::path log = dir / "relay.log";
-    int api_port = free_port(SOCK_STREAM);
-    int public_port = free_port(SOCK_STREAM);
+    std::pair<int, int> tcp_ports = free_port_pair(SOCK_STREAM);
+    std::pair<int, int> udp_ports = free_port_pair(SOCK_DGRAM);
+    int api_port = tcp_ports.first;
+    int public_port = tcp_ports.second;
     pid_t pid = -1;
 
     RelayProcess() {
         fs::create_directories(dir);
         std::ofstream(config) << "[server.srt]\n"
-                              << "ingest_port = " << free_port(SOCK_DGRAM) << "\n"
-                              << "egress_port = " << free_port(SOCK_DGRAM) << "\n"
+                              << "ingest_port = " << udp_ports.first << "\n"
+                              << "egress_port = " << udp_ports.second << "\n"
                               << "[server.srtla]\nenabled = false\n"
                               << "[api]\nbind = \"127.0.0.1\"\nport = " << api_port << "\n"
                               << "[public]\nbind = \"127.0.0.1\"\nport = " << public_port
