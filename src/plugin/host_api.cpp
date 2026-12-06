@@ -292,9 +292,10 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, const std::string& remote_addr) override {
+               const std::string& ingest_key, std::int64_t stream_id,
+               const std::string& remote_addr) override {
         if (!vt_.admit) return true;
-        return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(),
+        return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(), stream_id,
                          remote_addr.c_str()) == 0;
     }
 

@@ -6,6 +6,7 @@
 // the local stream-id CRUD in the management API is read-only.
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -22,12 +23,14 @@ struct IngestAuth {
     bool allowed = false;
     DenyReason reason = DenyReason::kNotFound;
     std::string ingest_key; // canonical key (identifies the Stream)
+    std::int64_t stream_id = 0; // local stream id; 0 when the backend has none
 };
 
 struct EgressAuth {
     bool allowed = false;
     DenyReason reason = DenyReason::kNotFound;
     std::string ingest_key; // producer identity the egress key resolves to
+    std::int64_t stream_id = 0; // local stream id; 0 when the backend has none
 };
 
 class Authorizer {

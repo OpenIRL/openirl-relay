@@ -31,8 +31,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Protocol plugins can pass the client's IP when they authorize a key
   (`authorize_ingest_from`/`authorize_egress_from`), so access rules also
   apply to RTMP and RIST.
-- Admission filters learn which stream a key belongs to, so access rules can
-  be set per stream, player keys included.
+- Admission filters learn which stream a key belongs to, by ingest key and by
+  stream id, so access rules can be set per stream, player keys included.
 
 ### Fixed
 

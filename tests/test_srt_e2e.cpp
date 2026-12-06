@@ -224,7 +224,7 @@ struct AddrRecorder : core::AdmissionFilter {
     std::mutex mutex;
     std::vector<std::string> seen;
     bool admit(const std::string& direction, const std::string&, const std::string&,
-               const std::string& remote_addr) override {
+               std::int64_t, const std::string& remote_addr) override {
         std::lock_guard lock(mutex);
         seen.push_back(direction + " " + remote_addr);
         return true;

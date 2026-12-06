@@ -371,7 +371,7 @@ struct BlockAddrFilter : core::AdmissionFilter {
     std::string blocked;
     int calls = 0;
     bool admit(const std::string& direction, const std::string&, const std::string&,
-               const std::string& remote_addr) override {
+               std::int64_t, const std::string& remote_addr) override {
         ++calls;
         if (direction == "egress" && remote_addr == blocked) return false;
         return true;
@@ -417,16 +417,21 @@ TEST(HostApiAdmissionWrapper, ForwardsAndFailsClosed) {
     static int last_calls = 0;
     vt.create = [] { return static_cast<void*>(new S()); };
     vt.destroy = [](void* s) { delete static_cast<S*>(s); };
-    vt.admit = [](void* s, const char* dir, const char*, const char*, const char* addr) -> int {
+    static std::int64_t last_stream_id = 0;
+    vt.admit = [](void* s, const char* dir, const char*, const char*, std::int64_t stream_id,
+                  const char* addr) -> int {
         static_cast<S*>(s)->calls++;
         last_calls = static_cast<S*>(s)->calls;
+        last_stream_id = stream_id;
         // Deny ingest from 1.2.3.4.
         return (std::string(dir) == "ingest" && std::string(addr) == "1.2.3.4") ? 1 : 0;
     };
     auto filter = plugin::wrap_admission_vtable(vt);
-    EXPECT_FALSE(filter->admit("ingest", "k", "k", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("egress", "k", "s", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("ingest", "k", "k", "9.9.9.9"));
+    EXPECT_FALSE(filter->admit("ingest", "k", "k", 7, "1.2.3.4"));
+    EXPECT_EQ(last_stream_id, 7);
+    EXPECT_TRUE(filter->admit("egress", "k", "s", 0, "1.2.3.4"));
+    EXPECT_EQ(last_stream_id, 0);
+    EXPECT_TRUE(filter->admit("ingest", "k", "k", 9, "9.9.9.9"));
     EXPECT_EQ(last_calls, 3);
 }
 
@@ -434,10 +439,12 @@ namespace {
 
 // Records what admission saw; denies one address in both directions.
 struct RecordingFilter : core::AdmissionFilter {
-    std::vector<std::string> seen; // "direction key ingest_key addr"
+    std::vector<std::string> seen; // "direction key ingest_key#stream_id addr"
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, const std::string& remote_addr) override {
-        seen.push_back(direction + " " + key + " " + ingest_key + " " + remote_addr);
+               const std::string& ingest_key, std::int64_t stream_id,
+               const std::string& remote_addr) override {
+        seen.push_back(direction + " " + key + " " + ingest_key + "#" +
+                       std::to_string(stream_id) + " " + remote_addr);
         return remote_addr != "203.0.113.9";
     }
 };
@@ -476,15 +483,15 @@ TEST(HostApiAdmission, PluginAdaptersPassThePeerAddress) {
     api->stream_release(unknown);
 
     EXPECT_EQ(filter->seen, (std::vector<std::string>{
-                                "ingest live_a live_a 203.0.113.9",
-                                "egress play_a live_a 203.0.113.9",
-                                "ingest live_a live_a 198.51.100.1",
-                                "egress play_a live_a 2001:db8::1", "ingest live_a live_a ",
-                                "ingest live_a live_a "}));
+                                "ingest live_a live_a#1 203.0.113.9",
+                                "egress play_a live_a#1 203.0.113.9",
+                                "ingest live_a live_a#1 198.51.100.1",
+                                "egress play_a live_a#1 2001:db8::1", "ingest live_a live_a#1 ",
+                                "ingest live_a live_a#1 "}));
 }
 
-// The filter learns which stream a key belongs to (a player key resolves to
-// its stream), so per-stream rules work for players too. A key that does not
+// The filter learns which stream a key belongs to, by key and by id (a player
+// key resolves to its stream), so per-stream rules work for players too. A key that does not
 // resolve reaches the filter with no stream, and a client the filter denies is
 // told "not authorized" whether its key exists or not.
 TEST(StreamRegistryAdmission, FilterSeesTheStreamAndHidesKeyValidity) {
@@ -501,10 +508,10 @@ TEST(StreamRegistryAdmission, FilterSeesTheStreamAndHidesKeyValidity) {
     EXPECT_EQ(registry.acquire_egress("play_nope", "203.0.113.9").reason,
               core::DenyReason::kNotAuthorized);
     EXPECT_EQ(filter->seen,
-              (std::vector<std::string>{"egress play_a live_a 198.51.100.1",
-                                        "ingest live_nope  198.51.100.1",
-                                        "ingest live_nope  203.0.113.9",
-                                        "egress play_nope  203.0.113.9"}));
+              (std::vector<std::string>{"egress play_a live_a#1 198.51.100.1",
+                                        "ingest live_nope #0 198.51.100.1",
+                                        "ingest live_nope #0 203.0.113.9",
+                                        "egress play_nope #0 203.0.113.9"}));
 }
 
 TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {

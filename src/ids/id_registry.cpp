@@ -43,14 +43,16 @@ core::IngestAuth IdRegistry::authorize_ingest(const std::string& key) {
     std::shared_lock lock(mutex_);
     auto it = by_ingest_.find(key);
     if (it == by_ingest_.end()) return {false, core::DenyReason::kNotFound, {}};
-    return {true, core::DenyReason::kNotFound, key};
+    return {true, core::DenyReason::kNotFound, key, it->second.id};
 }
 
 core::EgressAuth IdRegistry::authorize_egress(const std::string& key) {
     std::shared_lock lock(mutex_);
     auto it = egress_to_ingest_.find(key);
     if (it == egress_to_ingest_.end()) return {false, core::DenyReason::kNotFound, {}};
-    return {true, core::DenyReason::kNotFound, it->second};
+    const auto stream = by_ingest_.find(it->second);
+    return {true, core::DenyReason::kNotFound, it->second,
+            stream == by_ingest_.end() ? 0 : stream->second.id};
 }
 
 IdRegistry::CreateResult IdRegistry::create(const std::string& name, std::string ingest_key,

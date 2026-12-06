@@ -69,9 +69,12 @@ public:
     virtual ~AdmissionFilter() = default;
     // direction is "ingest" or "egress"; key is what the client presented;
     // ingest_key is the stream it resolves to ("" when the key is unknown);
-    // remote_addr is the peer IP without a port ("" when unknown).
+    // stream_id is that stream's id (0 when unknown, or when a remote
+    // authorizer owns the streams); remote_addr is the peer IP without a port
+    // ("" when unknown).
     virtual bool admit(const std::string& direction, const std::string& key,
-                       const std::string& ingest_key, const std::string& remote_addr) = 0;
+                       const std::string& ingest_key, std::int64_t stream_id,
+                       const std::string& remote_addr) = 0;
 };
 
 // Thread-safe fan-out to all registered observers. Held by the engine; passed

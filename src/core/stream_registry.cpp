@@ -49,14 +49,15 @@ void StreamRegistry::remove_admission_filter(const std::shared_ptr<AdmissionFilt
 // its key was valid or not, so admission never tells a blocked client which
 // keys exist.
 bool StreamRegistry::admit(const std::string& direction, const std::string& key,
-                           const std::string& ingest_key, const std::string& remote_addr) {
+                           std::int64_t stream_id, const std::string& ingest_key,
+                           const std::string& remote_addr) {
     std::vector<std::shared_ptr<AdmissionFilter>> filters;
     {
         std::lock_guard lock(mutex_);
         filters = admission_;
     }
     for (const auto& f : filters)
-        if (!f->admit(direction, key, ingest_key, remote_addr)) return false;
+        if (!f->admit(direction, key, ingest_key, stream_id, remote_addr)) return false;
     return true;
 }
 
@@ -65,7 +66,8 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
                                                    const std::string& remote_addr) {
     auto auth = authorizer();
     const IngestAuth decision = auth->authorize_ingest(key);
-    if (!admit("ingest", key, decision.allowed ? decision.ingest_key : "", remote_addr))
+    if (!admit("ingest", key, decision.allowed ? decision.stream_id : 0,
+               decision.allowed ? decision.ingest_key : "", remote_addr))
         return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};
 
@@ -105,7 +107,8 @@ void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {
 AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
                                                    const std::string& remote_addr) {
     const EgressAuth decision = authorizer()->authorize_egress(key);
-    if (!admit("egress", key, decision.allowed ? decision.ingest_key : "", remote_addr))
+    if (!admit("egress", key, decision.allowed ? decision.stream_id : 0,
+               decision.allowed ? decision.ingest_key : "", remote_addr))
         return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};
 

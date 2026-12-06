@@ -147,7 +147,9 @@ typedef struct RelayApiRouteVtable {
  * player attached, so a denied origin never gets in. `direction` is "ingest"
  * or "egress"; `key` is the key the client presented; `ingest_key` is the
  * stream it resolves to (the ingest key itself for a publisher, the mapped
- * stream for a player key; "" when the key is unknown); `remote_addr` is the
+ * stream for a player key; "" when the key is unknown); `stream_id` is that stream's id
+ * (the one /api/v1/streams/{id} and the :stream_id routes take), 0 when the
+ * key is unknown or a remote authorizer owns the streams; `remote_addr` is the
  * peer IP alone, IPv4 dotted or IPv6 text without a port ("" if the adapter
  * did not supply one — see authorize_ingest_from / authorize_egress_from).
  * Return 0 to allow, non-zero to deny (fail closed). Filters run in
@@ -157,7 +159,7 @@ typedef struct RelayAdmissionVtable {
     void* (*create)(void);
     void (*destroy)(void* self);
     int (*admit)(void* self, const char* direction, const char* key, const char* ingest_key,
-                 const char* remote_addr);
+                 int64_t stream_id, const char* remote_addr);
 } RelayAdmissionVtable;
 
 /* ---- publisher stats (plugin -> host) -----------------------------------
