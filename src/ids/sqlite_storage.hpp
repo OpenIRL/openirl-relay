@@ -37,6 +37,7 @@ public:
 
 private:
     void migrate();
+    void upgrade_stream_ids();
     void exec(const char* sql);
 
     std::mutex mutex_; // serialize all DB access (low-rate control plane)

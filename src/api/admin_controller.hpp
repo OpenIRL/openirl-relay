@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace relay::api {
@@ -33,6 +34,7 @@ private:
     // Returns true (and writes the 409 response) when writes
     // are disabled.
     bool writes_disabled(httplib::Response& res) const;
+    std::optional<ids::Mapping> find_stream(const std::string& id) const;
 
     core::StreamRegistry& registry_;
     ids::IdRegistry& ids_;

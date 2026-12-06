@@ -15,11 +15,10 @@
 // shadow the other.
 //
 // Why a namespace: stream keys may contain '/' (legacy keys look like
-// "publish/live/<id>"), so the built-in /api/v1/streams/<key> routes capture
-// greedily. A plugin sub-resource below a key (/api/v1/streams/<key>/kick) is
-// indistinguishable from a key that happens to end in "/kick": the built-in
-// route swallowed it, and giving plugin routes precedence instead made such
-// keys unreachable.
+// "publish/live/<id>"), so a plugin sub-resource below a key
+// (/streams/<key>/kick) is indistinguishable from a key that happens to end in
+// "/kick". The built-in /api/v1/streams/<id> routes capture greedily as well,
+// so nothing below them can be routed either.
 //
 // Pattern syntax (relative, starts with '/'):
 //   literal    [A-Za-z0-9._~-]+

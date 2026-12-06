@@ -19,6 +19,7 @@ json mapping_json(const ids::Mapping& m, core::StreamRegistry& registry) {
     auto stream = registry.find_live(m.ingest_key);
     const bool live = stream && stream->has_producer();
     return json{
+        {"id", m.id},
         {"ingest_key", m.ingest_key},
         {"name", m.name},
         {"egress_keys", m.egress_keys},
@@ -26,6 +27,18 @@ json mapping_json(const ids::Mapping& m, core::StreamRegistry& registry) {
         {"players", stream ? stream->consumer_count() : 0},
         {"created_at", m.created_at},
     };
+}
+
+// /api/v1/streams/<id>: decimal stream id. Keys are credentials and never
+// address a stream in a path, so anything else is an unknown stream.
+std::optional<std::int64_t> parse_stream_id(const std::string& text) {
+    if (text.empty() || text.size() > 18) return std::nullopt;
+    if (!std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return std::nullopt;
+    std::int64_t id = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), id);
+    if (ec != std::errc{} || end != text.data() + text.size() || id <= 0) return std::nullopt;
+    return id;
 }
 
 std::optional<std::string> opt_iso(const std::optional<std::time_t>& t) {
@@ -59,6 +72,12 @@ AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry
 
 void AdminController::audit(const std::string& action, const std::string& detail) const {
     if (observers_) observers_->admin_action("api", action, detail);
+}
+
+std::optional<ids::Mapping> AdminController::find_stream(const std::string& id) const {
+    const auto parsed = parse_stream_id(id);
+    if (!parsed) return std::nullopt;
+    return ids_.get_by_id(*parsed);
 }
 
 bool AdminController::writes_disabled(httplib::Response& res) const {
@@ -199,12 +218,14 @@ void AdminController::mount(httplib::Server& server) {
         set_json(res, 201, mapping_json(result.mapping, registry_));
     });
 
-    // Keys may contain '/': greedy trailing capture.
+    // Streams are addressed by id. The capture is greedy so that every path
+    // below /api/v1/streams/ (an old key-style path included) answers with
+    // the same not_found error.
     server.Get(R"(/api/v1/streams/(.+))",
                [this](const httplib::Request& req, httplib::Response& res) {
-                   const auto m = ids_.get(req.matches[1]);
+                   const auto m = find_stream(req.matches[1]);
                    if (!m) {
-                       set_error(res, 404, "not_found", "unknown ingest key");
+                       set_error(res, 404, "not_found", "unknown stream");
                        return;
                    }
                    set_json(res, 200, mapping_json(*m, registry_));
@@ -236,12 +257,12 @@ void AdminController::mount(httplib::Server& server) {
                              keys.push_back(e.is_string() ? e.get<std::string>() : "");
                          spec.egress_keys = std::move(keys);
                      }
-                     const std::string ingest_key = req.matches[1];
-                     const auto before = ids_.get(ingest_key);
+                     const auto before = find_stream(req.matches[1]);
                      if (!before) {
-                         set_error(res, 404, "not_found", "unknown ingest key");
+                         set_error(res, 404, "not_found", "unknown stream");
                          return;
                      }
+                     const std::string ingest_key = before->ingest_key;
                      auto result = ids_.update(ingest_key, spec);
                      using Error = ids::IdRegistry::CreateResult::Error;
                      if (result.error == Error::kMalformed) {
@@ -268,15 +289,14 @@ void AdminController::mount(httplib::Server& server) {
     server.Delete(R"(/api/v1/streams/(.+))",
                   [this](const httplib::Request& req, httplib::Response& res) {
                       if (writes_disabled(res)) return;
-                      const std::string ingest_key = req.matches[1];
-                      const auto mapping = ids_.get(ingest_key);
-                      if (!ids_.remove(ingest_key)) {
-                          set_error(res, 404, "not_found", "unknown ingest key");
+                      const auto mapping = find_stream(req.matches[1]);
+                      if (!mapping || !ids_.remove(mapping->ingest_key)) {
+                          set_error(res, 404, "not_found", "unknown stream");
                           return;
                       }
+                      const std::string& ingest_key = mapping->ingest_key;
                       // The keys are gone; the live session goes with them.
-                      if (mapping)
-                          for (const auto& ek : mapping->egress_keys) registry_.revoke_egress(ek);
+                      for (const auto& ek : mapping->egress_keys) registry_.revoke_egress(ek);
                       registry_.kick_stream(ingest_key);
                       audit("stream.delete", ingest_key);
                       res.status = 204;

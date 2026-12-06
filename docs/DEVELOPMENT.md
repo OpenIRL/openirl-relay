@@ -158,9 +158,10 @@ Rules (enforced in `src/api/plugin_routes.cpp`, covered by `tests/test_http.cpp`
   `openirl.ingest.rtmp` → `/api/v1/plugins/ingest.rtmp/…`). An absolute path is
   refused and fails the plugin's `init`; so does a name another plugin owns.
 - **Never add a built-in route under `/api/v1/plugins/`**, and never route
-  anything *below* `/api/v1/streams/<key>`: stream keys may contain `/`
-  (legacy `publish/live/abc1234`), so the key capture is greedy and
-  `<key>/kick` cannot be told apart from a key ending in `/kick`.
+  anything *below* `/api/v1/streams/<id>`: that route captures greedily, so
+  every path below it answers the same `not_found`. Built-in routes address a
+  stream by its id, never by a key: keys are credentials and stay out of
+  paths and access logs.
 - A stream key is always the **tail** of a path (`:name+`, last segment only).
 - Do not add routes to the httplib table after `HttpServer::start()`; it is
   not safe to modify while serving. That is what the `PluginRouter` is for.

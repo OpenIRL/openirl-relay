@@ -5,6 +5,7 @@
 #include "util/bytes.hpp"
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include <filesystem>
 #include <string>
@@ -98,6 +99,86 @@ TEST(SqliteStorage, DeleteRemovesTheMappingAndFreesItsEgressKeys) {
 
     EXPECT_TRUE(storage.load_mappings().empty());
     EXPECT_TRUE(storage.insert_mapping(row("live_b", {"play_a"}), nullptr));
+}
+
+TEST(SqliteStorage, InsertReportsTheIdAndLoadReturnsIt) {
+    TempDb db;
+    ids::SqliteStorage storage(db.path);
+    std::int64_t first = 0;
+    std::int64_t second = 0;
+    ASSERT_TRUE(storage.insert_mapping(row("live_a", {"play_a"}), &first));
+    ASSERT_TRUE(storage.insert_mapping(row("live_b", {"play_b"}), &second));
+    EXPECT_GT(second, first);
+
+    const auto rows = storage.load_mappings();
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].id, first);
+    EXPECT_EQ(rows[1].id, second);
+}
+
+// A stream id addresses the stream in the management API and in console
+// links: a deleted stream's id must never point at a newer stream.
+TEST(SqliteStorage, IdsAreNeverReusedAfterDeletingTheNewestStream) {
+    TempDb db;
+    std::int64_t deleted = 0;
+    {
+        ids::SqliteStorage storage(db.path);
+        ASSERT_TRUE(storage.insert_mapping(row("live_a", {"play_a"}), nullptr));
+        ASSERT_TRUE(storage.insert_mapping(row("live_b", {"play_b"}), &deleted));
+        ASSERT_TRUE(storage.delete_mapping("live_b"));
+    }
+    ids::SqliteStorage reopened(db.path);
+    std::int64_t next = 0;
+    ASSERT_TRUE(reopened.insert_mapping(row("live_c", {"play_c"}), &next));
+    EXPECT_GT(next, deleted);
+}
+
+// Databases from before stream ids were exposed used a plain INTEGER PRIMARY
+// KEY, which SQLite reuses. Opening one upgrades the table in place and keeps
+// every id and egress key.
+TEST(SqliteStorage, UpgradesAnOldDatabaseAndKeepsIdsAndEgressKeys) {
+    TempDb db;
+    {
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(sqlite3_open(db.path.c_str(), &raw), SQLITE_OK);
+        const char* old_schema = R"sql(
+CREATE TABLE stream_mappings (
+  id          INTEGER PRIMARY KEY,
+  ingest_key  TEXT NOT NULL UNIQUE,
+  name        TEXT,
+  created_at  TEXT NOT NULL
+);
+CREATE TABLE egress_keys (
+  id          INTEGER PRIMARY KEY,
+  mapping_id  INTEGER NOT NULL REFERENCES stream_mappings(id) ON DELETE CASCADE,
+  egress_key  TEXT NOT NULL UNIQUE,
+  created_at  TEXT NOT NULL
+);
+INSERT INTO stream_mappings VALUES (3, 'live_a', 'Cam A', '2026-01-01T00:00:00Z');
+INSERT INTO stream_mappings VALUES (7, 'live_b', 'Cam B', '2026-01-01T00:00:00Z');
+INSERT INTO egress_keys VALUES (1, 3, 'play_a', '2026-01-01T00:00:00Z');
+INSERT INTO egress_keys VALUES (2, 7, 'play_b', '2026-01-01T00:00:00Z');
+)sql";
+        ASSERT_EQ(sqlite3_exec(raw, old_schema, nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    {
+        ids::SqliteStorage storage(db.path);
+        const auto rows = storage.load_mappings();
+        ASSERT_EQ(rows.size(), 2u);
+        EXPECT_EQ(rows[0].id, 3);
+        EXPECT_EQ(rows[0].egress_keys, std::vector<std::string>{"play_a"});
+        EXPECT_EQ(rows[1].id, 7);
+        EXPECT_EQ(rows[1].egress_keys, std::vector<std::string>{"play_b"});
+
+        // The foreign key still holds: deleting a stream frees its egress key.
+        ASSERT_TRUE(storage.delete_mapping("live_b"));
+        std::int64_t next = 0;
+        ASSERT_TRUE(storage.insert_mapping(row("live_c", {"play_b"}), &next));
+        EXPECT_GT(next, 7);
+    }
+    ids::SqliteStorage reopened(db.path); // upgrading twice is a no-op
+    EXPECT_EQ(reopened.load_mappings().size(), 2u);
 }
 
 TEST(SqliteStorage, ApiKeysPersistWithLastUse) {

@@ -7,6 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the management API addresses a stream by its id:
+  `GET`/`PATCH`/`DELETE /api/v1/streams/<id>` instead of
+  `/api/v1/streams/<ingest key>`. Stream responses carry the `id`. Ingest keys
+  are credentials and no longer appear in request paths, so they stay out of
+  proxy and access logs. A key in the path now answers `404 not_found`.
+- Stream ids are never reused: an existing database is upgraded on start, and
+  every stream keeps its id.
+
 ### Added
 
 - Plugins can keep runtime settings: one JSON document per plugin, stored in

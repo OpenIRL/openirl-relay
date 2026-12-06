@@ -6,6 +6,7 @@
 #include "core/authorizer.hpp"
 #include "ids/storage.hpp"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 namespace relay::ids {
 
 struct Mapping {
+    std::int64_t id = 0; // storage id; never reused, addresses the stream in the API
     std::string ingest_key;
     std::string name;
     std::string created_at;
@@ -52,6 +54,7 @@ public:
     bool remove(const std::string& ingest_key);
 
     std::optional<Mapping> get(const std::string& ingest_key) const;
+    std::optional<Mapping> get_by_id(std::int64_t id) const;
     std::vector<Mapping> list() const;
 
 private:
@@ -60,6 +63,7 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<std::string, Mapping> by_ingest_;
     std::map<std::string, std::string> egress_to_ingest_;
+    std::map<std::int64_t, std::string> id_to_ingest_;
 };
 
 // Key generation helpers (also used by tests).

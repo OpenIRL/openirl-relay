@@ -22,8 +22,9 @@ bool has_duplicates(const std::vector<std::string>& keys) {
 
 IdRegistry::IdRegistry(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {
     for (auto& row : storage_->load_mappings()) {
-        Mapping m{row.ingest_key, row.name, row.created_at, row.egress_keys};
+        Mapping m{row.id, row.ingest_key, row.name, row.created_at, row.egress_keys};
         for (const auto& ek : m.egress_keys) egress_to_ingest_[ek] = m.ingest_key;
+        id_to_ingest_[m.id] = m.ingest_key;
         by_ingest_.emplace(m.ingest_key, std::move(m));
     }
 }
@@ -79,13 +80,14 @@ IdRegistry::CreateResult IdRegistry::create(const std::string& name, std::string
         }
     }
 
-    Mapping m{ingest_key, name, util::iso8601_now(), egress_keys};
+    Mapping m{0, ingest_key, name, util::iso8601_now(), egress_keys};
     StreamMappingRow row{0, m.ingest_key, m.name, m.created_at, m.egress_keys};
-    if (!storage_->insert_mapping(row, nullptr)) {
+    if (!storage_->insert_mapping(row, &m.id)) {
         result.error = CreateResult::Error::kConflict;
         return result;
     }
     for (const auto& ek : m.egress_keys) egress_to_ingest_[ek] = m.ingest_key;
+    id_to_ingest_[m.id] = m.ingest_key;
     by_ingest_.emplace(m.ingest_key, m);
     result.mapping = std::move(m);
     return result;
@@ -126,7 +128,7 @@ IdRegistry::CreateResult IdRegistry::update(const std::string& ingest_key,
         updated.egress_keys = std::move(keys);
     }
 
-    StreamMappingRow row{0, updated.ingest_key, updated.name, updated.created_at,
+    StreamMappingRow row{updated.id, updated.ingest_key, updated.name, updated.created_at,
                          updated.egress_keys};
     if (!storage_->update_mapping(row)) {
         result.error = CreateResult::Error::kConflict;
@@ -145,6 +147,7 @@ bool IdRegistry::remove(const std::string& ingest_key) {
     if (it == by_ingest_.end()) return false;
     if (!storage_->delete_mapping(ingest_key)) return false;
     for (const auto& ek : it->second.egress_keys) egress_to_ingest_.erase(ek);
+    id_to_ingest_.erase(it->second.id);
     by_ingest_.erase(it);
     return true;
 }
@@ -152,6 +155,15 @@ bool IdRegistry::remove(const std::string& ingest_key) {
 std::optional<Mapping> IdRegistry::get(const std::string& ingest_key) const {
     std::shared_lock lock(mutex_);
     auto it = by_ingest_.find(ingest_key);
+    if (it == by_ingest_.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<Mapping> IdRegistry::get_by_id(std::int64_t id) const {
+    std::shared_lock lock(mutex_);
+    auto key = id_to_ingest_.find(id);
+    if (key == id_to_ingest_.end()) return std::nullopt;
+    auto it = by_ingest_.find(key->second);
     if (it == by_ingest_.end()) return std::nullopt;
     return it->second;
 }

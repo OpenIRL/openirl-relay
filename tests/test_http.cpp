@@ -229,18 +229,17 @@ TEST(PluginRouter, KeysWithSlashesWorkOnBothSides) {
     EXPECT_EQ(nlohmann::json::parse(kick->body)["params"]["ingest_key"],
               "publish/live/abc1234");
 
-    // And the built-in mapping route still owns everything below
-    // /api/v1/streams/, slashes included: nothing shadows it.
-    const auto mapping = mgmt.get("/api/v1/streams/publish/live/abc1234");
+    // The built-in mapping route addresses streams by id; nothing shadows it.
+    const auto id = mgmt.ids->get("publish/live/abc1234")->id;
+    const auto mapping = mgmt.get("/api/v1/streams/" + std::to_string(id));
     ASSERT_TRUE(mapping);
     EXPECT_EQ(mapping->status, 200);
     EXPECT_EQ(nlohmann::json::parse(mapping->body)["ingest_key"], "publish/live/abc1234");
 
-    // The old plugin paths are plain (unknown) keys again.
+    // The old plugin paths below a stream are not routes.
     const auto old_history = mgmt.get("/api/v1/streams/live_a/stats/history");
     ASSERT_TRUE(old_history);
     EXPECT_EQ(old_history->status, 404);
-    EXPECT_NE(old_history->body.find("unknown ingest key"), std::string::npos);
 }
 
 TEST(PluginRouter, OneSegmentParametersStopAtASlash) {

@@ -21,6 +21,11 @@ std::string error_code(const httplib::Result& res) {
     return "";
 }
 
+// The management API addresses a stream by its id, never by a key.
+std::string stream_path(const MgmtListener& mgmt, const std::string& ingest_key) {
+    return "/api/v1/streams/" + std::to_string(mgmt.ids->get(ingest_key)->id);
+}
+
 } // namespace
 
 // ---- auth --------------------------------------------------------------------
@@ -129,7 +134,7 @@ TEST(AdminApiStreams, CreateDuplicateEgressKeysInRequestIs409) {
 
 TEST(AdminApiStreams, PatchNonStringNameIs400) {
     MgmtListener mgmt;
-    auto res = mgmt.patch_json("/api/v1/streams/live_a", R"({"name":false})");
+    auto res = mgmt.patch_json(stream_path(mgmt, "live_a"), R"({"name":false})");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 400);
     EXPECT_EQ(mgmt.ids->get("live_a")->name, "Camera 1");
@@ -137,7 +142,7 @@ TEST(AdminApiStreams, PatchNonStringNameIs400) {
 
 TEST(AdminApiStreams, PatchDuplicateEgressKeysInRequestIs409) {
     MgmtListener mgmt;
-    auto res = mgmt.patch_json("/api/v1/streams/live_a",
+    auto res = mgmt.patch_json(stream_path(mgmt, "live_a"),
                                R"({"egress_keys":["play_y","play_y"]})");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 409);
@@ -146,7 +151,7 @@ TEST(AdminApiStreams, PatchDuplicateEgressKeysInRequestIs409) {
 
 TEST(AdminApiStreams, PatchUnknownStreamIs404) {
     MgmtListener mgmt;
-    auto res = mgmt.patch_json("/api/v1/streams/live_nope", R"({"name":"x"})");
+    auto res = mgmt.patch_json("/api/v1/streams/999", R"({"name":"x"})");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 404);
 }
@@ -159,7 +164,7 @@ TEST(AdminApiStreams, PatchDroppedEgressKeyRevokesLivePlayer) {
     ASSERT_TRUE(egress.stream);
     auto player = egress.stream->open_consumer("play_a");
 
-    auto res = mgmt.patch_json("/api/v1/streams/live_a", R"({"egress_keys":["play_b"]})");
+    auto res = mgmt.patch_json(stream_path(mgmt, "live_a"), R"({"egress_keys":["play_b"]})");
     ASSERT_TRUE(res);
     ASSERT_EQ(res->status, 200);
 
@@ -176,7 +181,7 @@ TEST(AdminApiStreams, DeleteKicksPublisherAndRevokesPlayers) {
     ASSERT_TRUE(egress.stream);
     auto player = egress.stream->open_consumer("play_a");
 
-    auto res = mgmt.del("/api/v1/streams/live_a");
+    auto res = mgmt.del(stream_path(mgmt, "live_a"));
     ASSERT_TRUE(res);
     ASSERT_EQ(res->status, 204);
 
@@ -187,10 +192,91 @@ TEST(AdminApiStreams, DeleteKicksPublisherAndRevokesPlayers) {
 
 TEST(AdminApiStreams, KeysWithSlashesRoundTrip) {
     MgmtListener mgmt;
-    auto res = mgmt.get("/api/v1/streams/publish/live/abc1234");
+    auto res = mgmt.get(stream_path(mgmt, "publish/live/abc1234"));
     ASSERT_TRUE(res);
     ASSERT_EQ(res->status, 200);
     EXPECT_EQ(json::parse(res->body)["name"], "Camera 2");
+    EXPECT_EQ(json::parse(res->body)["ingest_key"], "publish/live/abc1234");
+}
+
+TEST(AdminApiStreams, ListAndCreateReportTheId) {
+    MgmtListener mgmt;
+    auto created = mgmt.post_json("/api/v1/streams", R"({"name":"Cam"})");
+    ASSERT_TRUE(created);
+    ASSERT_EQ(created->status, 201);
+    const auto body = json::parse(created->body);
+    ASSERT_TRUE(body["id"].is_number_integer());
+    EXPECT_EQ(body["id"], mgmt.ids->get(body["ingest_key"])->id);
+
+    auto list = mgmt.get("/api/v1/streams");
+    ASSERT_TRUE(list);
+    for (const auto& stream : json::parse(list->body))
+        EXPECT_EQ(stream["id"], mgmt.ids->get(stream["ingest_key"])->id);
+}
+
+TEST(AdminApiStreams, GetByIdReturnsTheStream) {
+    MgmtListener mgmt;
+    auto res = mgmt.get(stream_path(mgmt, "live_a"));
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200);
+    EXPECT_EQ(json::parse(res->body)["ingest_key"], "live_a");
+}
+
+TEST(AdminApiStreams, PatchByIdRenames) {
+    MgmtListener mgmt;
+    auto res = mgmt.patch_json(stream_path(mgmt, "live_a"), R"({"name":"Renamed"})");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200);
+    EXPECT_EQ(mgmt.ids->get("live_a")->name, "Renamed");
+}
+
+// Keys are credentials and stay out of paths: a key where the id belongs is
+// an unknown stream, also for keys that look like an id.
+TEST(AdminApiStreams, KeysInThePathAreNotFound) {
+    MgmtListener mgmt;
+    ASSERT_EQ(mgmt.ids->create("Numeric", "12345", {"play_numeric"}).error,
+              relay::ids::IdRegistry::CreateResult::Error::kNone);
+
+    for (const std::string path : {"/api/v1/streams/live_a",
+                                   "/api/v1/streams/publish/live/abc1234",
+                                   "/api/v1/streams/12345"}) {
+        auto get = mgmt.get(path);
+        ASSERT_TRUE(get) << path;
+        EXPECT_EQ(get->status, 404) << path;
+        auto patch = mgmt.patch_json(path, R"({"name":"x"})");
+        ASSERT_TRUE(patch) << path;
+        EXPECT_EQ(patch->status, 404) << path;
+        auto del = mgmt.del(path);
+        ASSERT_TRUE(del) << path;
+        EXPECT_EQ(del->status, 404) << path;
+    }
+    EXPECT_EQ(mgmt.ids->get("live_a")->name, "Camera 1");
+    EXPECT_TRUE(mgmt.ids->get("12345").has_value());
+}
+
+TEST(AdminApiStreams, MalformedIdsAreNotFound) {
+    MgmtListener mgmt;
+    for (const std::string id : {"0", "-1", "+1", "01x", "1.0", "99999999999999999999999"}) {
+        auto res = mgmt.get("/api/v1/streams/" + id);
+        ASSERT_TRUE(res) << id;
+        EXPECT_EQ(res->status, 404) << id;
+        EXPECT_EQ(error_code(res), "not_found") << id;
+    }
+}
+
+TEST(AdminApiStreams, DeletedIdIsGoneForGood) {
+    MgmtListener mgmt;
+    const auto path = stream_path(mgmt, "live_a");
+    auto del = mgmt.del(path);
+    ASSERT_TRUE(del);
+    ASSERT_EQ(del->status, 204);
+
+    auto again = mgmt.del(path);
+    ASSERT_TRUE(again);
+    EXPECT_EQ(again->status, 404);
+    auto get = mgmt.get(path);
+    ASSERT_TRUE(get);
+    EXPECT_EQ(get->status, 404);
 }
 
 // ---- management api keys ---------------------------------------------------------

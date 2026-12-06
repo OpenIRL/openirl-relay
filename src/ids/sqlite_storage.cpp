@@ -65,14 +65,24 @@ void SqliteStorage::exec(const char* sql) {
     }
 }
 
-void SqliteStorage::migrate() {
-    exec(R"sql(
-CREATE TABLE IF NOT EXISTS stream_mappings (
-  id          INTEGER PRIMARY KEY,
+namespace {
+
+// AUTOINCREMENT: the id addresses a stream in the management API and in
+// console links, so a deleted stream's id is never handed out again.
+constexpr const char* kStreamMappingsColumns = R"sql((
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
   ingest_key  TEXT NOT NULL UNIQUE,
   name        TEXT,
   created_at  TEXT NOT NULL
-);
+);)sql";
+
+} // namespace
+
+void SqliteStorage::migrate() {
+    exec((std::string("CREATE TABLE IF NOT EXISTS stream_mappings ") + kStreamMappingsColumns)
+             .c_str());
+    upgrade_stream_ids();
+    exec(R"sql(
 CREATE TABLE IF NOT EXISTS egress_keys (
   id          INTEGER PRIMARY KEY,
   mapping_id  INTEGER NOT NULL REFERENCES stream_mappings(id) ON DELETE CASCADE,
@@ -93,6 +103,41 @@ CREATE TABLE IF NOT EXISTS plugin_settings (
   updated_at  TEXT NOT NULL
 );
 )sql");
+}
+
+// Databases from before stream ids were exposed have a plain INTEGER PRIMARY
+// KEY, which SQLite reuses after the newest row is deleted. Rebuild the table
+// with AUTOINCREMENT, keeping every id (SQLite's procedure for schema
+// changes: foreign keys off, copy, drop, rename). egress_keys refers to the
+// table by name and keeps pointing at it.
+void SqliteStorage::upgrade_stream_ids() {
+    {
+        Stmt q(db_, "SELECT sql FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'stream_mappings'");
+        if (q.step() != SQLITE_ROW) return;
+        if (q.column_text(0).find("AUTOINCREMENT") != std::string::npos) return;
+    }
+    exec("PRAGMA foreign_keys=OFF;");
+    try {
+        exec("BEGIN IMMEDIATE;");
+        try {
+            exec((std::string("CREATE TABLE stream_mappings_upgrade ") + kStreamMappingsColumns)
+                     .c_str());
+            exec("INSERT INTO stream_mappings_upgrade (id, ingest_key, name, created_at) "
+                 "SELECT id, ingest_key, name, created_at FROM stream_mappings;");
+            exec("DROP TABLE stream_mappings;");
+            exec("ALTER TABLE stream_mappings_upgrade RENAME TO stream_mappings;");
+            exec("COMMIT;");
+        } catch (...) {
+            exec("ROLLBACK;");
+            throw;
+        }
+    } catch (...) {
+        exec("PRAGMA foreign_keys=ON;");
+        throw;
+    }
+    exec("PRAGMA foreign_keys=ON;");
+    log::for_component("storage")->info("upgraded stream_mappings: stream ids are never reused");
 }
 
 std::vector<StreamMappingRow> SqliteStorage::load_mappings() {
