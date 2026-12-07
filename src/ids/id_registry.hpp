@@ -22,6 +22,9 @@ struct Mapping {
     std::string name;
     std::string created_at;
     std::vector<std::string> egress_keys;
+    // Each player key's id, in step with egress_keys: kept while the key is,
+    // never handed out again. Keys are in the order they were added.
+    std::vector<std::int64_t> egress_key_ids;
 };
 
 class IdRegistry : public core::Authorizer {

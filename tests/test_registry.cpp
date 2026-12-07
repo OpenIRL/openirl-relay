@@ -31,6 +31,22 @@ core::StreamRegistry::Options fast_opts() {
 
 // ---- IdRegistry -------------------------------------------------------------
 
+TEST(IdRegistry, PlayerKeysKeepTheirIdsAndTheOrderTheyWereAdded) {
+    auto ids = make_ids();
+    const auto before = *ids->get("live_a");
+    ASSERT_EQ(before.egress_key_ids.size(), 2u);
+
+    ids::IdRegistry::UpdateSpec spec;
+    spec.egress_keys = std::vector<std::string>{"play_new", "play_b"};
+    const auto result = ids->update("live_a", spec);
+    ASSERT_EQ(result.error, ids::IdRegistry::CreateResult::Error::kNone);
+    EXPECT_EQ(result.mapping.egress_keys, (std::vector<std::string>{"play_b", "play_new"}));
+    ASSERT_EQ(result.mapping.egress_key_ids.size(), 2u);
+    EXPECT_EQ(result.mapping.egress_key_ids[0], before.egress_key_ids[1]);
+    EXPECT_GT(result.mapping.egress_key_ids[1], before.egress_key_ids[1]);
+    EXPECT_EQ(ids->get("live_a")->egress_key_ids, result.mapping.egress_key_ids);
+}
+
 TEST(IdRegistry, FailClosedOnUnknownKeys) {
     auto ids = make_ids();
     EXPECT_FALSE(ids->authorize_ingest("live_nope").allowed);

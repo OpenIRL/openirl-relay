@@ -20,11 +20,16 @@ namespace {
 json mapping_json(const ids::Mapping& m, core::StreamRegistry& registry) {
     auto stream = registry.find_live(m.ingest_key);
     const bool live = stream && stream->has_producer();
+    json player_keys = json::array();
+    for (std::size_t i = 0; i < m.egress_keys.size(); ++i)
+        player_keys.push_back({{"id", i < m.egress_key_ids.size() ? m.egress_key_ids[i] : 0},
+                               {"key", m.egress_keys[i]}});
     return json{
         {"id", m.id},
         {"ingest_key", m.ingest_key},
         {"name", m.name},
         {"egress_keys", m.egress_keys},
+        {"player_keys", player_keys},
         {"live", live},
         {"players", stream ? stream->consumer_count() : 0},
         {"created_at", m.created_at},

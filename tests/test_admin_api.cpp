@@ -174,6 +174,28 @@ TEST(AdminApiStreams, PatchDroppedEgressKeyRevokesLivePlayer) {
     mgmt.registry.release_ingest(ingest.stream);
 }
 
+TEST(AdminApiStreams, PlayerKeysCarryIdsThatStayWithTheKey) {
+    MgmtListener mgmt;
+    const auto path = stream_path(mgmt, "live_a");
+    auto res = mgmt.get(path);
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200);
+    auto body = json::parse(res->body);
+    ASSERT_EQ(body["player_keys"].size(), 1u);
+    EXPECT_EQ(body["player_keys"][0]["key"], "play_a");
+    const auto id = body["player_keys"][0]["id"].get<std::int64_t>();
+    EXPECT_GT(id, 0);
+
+    res = mgmt.patch_json(path, R"({"egress_keys":["play_z","play_a"]})");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200);
+    body = json::parse(res->body);
+    EXPECT_EQ(body["egress_keys"], json({"play_a", "play_z"}));
+    ASSERT_EQ(body["player_keys"].size(), 2u);
+    EXPECT_EQ(body["player_keys"][0], json({{"id", id}, {"key", "play_a"}}));
+    EXPECT_GT(body["player_keys"][1]["id"].get<std::int64_t>(), id);
+}
+
 TEST(AdminApiStreams, DeleteKicksPublisherAndRevokesPlayers) {
     MgmtListener mgmt;
     auto ingest = mgmt.registry.acquire_ingest("live_a", "test://pub");

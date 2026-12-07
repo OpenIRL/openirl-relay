@@ -24,6 +24,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Player keys have ids: a stream answers `player_keys: [{"id", "key"}]` next
+  to `egress_keys`. A key keeps its id while it stays on the stream; changing
+  the keys no longer replaces the ones that stay, and an id is never handed
+  out again (an existing database is upgraded on start, keeping every id).
+  Keys are listed in the order they were added.
 - The image ships the tz database (`tzdata`), so plugins can judge wall-clock
   times in a named zone such as `Europe/Berlin`, daylight saving time
   included.

@@ -21,8 +21,10 @@ public:
     SqliteStorage& operator=(const SqliteStorage&) = delete;
 
     std::vector<StreamMappingRow> load_mappings() override;
-    bool insert_mapping(const StreamMappingRow& row, std::int64_t* id_out) override;
-    bool update_mapping(const StreamMappingRow& row) override;
+    bool insert_mapping(const StreamMappingRow& row, std::int64_t* id_out,
+                        std::vector<std::int64_t>* key_ids_out = nullptr) override;
+    bool update_mapping(const StreamMappingRow& row,
+                        std::vector<std::int64_t>* key_ids_out = nullptr) override;
     bool delete_mapping(const std::string& ingest_key) override;
 
     std::vector<ApiKeyRow> load_api_keys() override;
@@ -38,6 +40,9 @@ public:
 private:
     void migrate();
     void upgrade_stream_ids();
+    void upgrade_egress_key_ids();
+    // Rebuilds `table` with `columns` (CREATE TABLE … body), copying `copied`.
+    void rebuild_table(const char* table, const char* columns, const char* copied);
     void exec(const char* sql);
 
     std::mutex mutex_; // serialize all DB access (low-rate control plane)

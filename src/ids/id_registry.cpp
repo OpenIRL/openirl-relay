@@ -4,6 +4,7 @@
 #include "util/bytes.hpp"
 #include "util/time.hpp"
 
+#include <algorithm>
 #include <mutex>
 #include <set>
 
@@ -32,7 +33,8 @@ bool has_duplicates(const std::vector<std::string>& keys) {
 
 IdRegistry::IdRegistry(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {
     for (auto& row : storage_->load_mappings()) {
-        Mapping m{row.id, row.ingest_key, row.name, row.created_at, row.egress_keys};
+        Mapping m{row.id, row.ingest_key, row.name, row.created_at, row.egress_keys,
+                  row.egress_key_ids};
         for (const auto& ek : m.egress_keys) egress_to_ingest_[ek] = m.ingest_key;
         id_to_ingest_[m.id] = m.ingest_key;
         by_ingest_.emplace(m.ingest_key, std::move(m));
@@ -92,9 +94,9 @@ IdRegistry::CreateResult IdRegistry::create(const std::string& name, std::string
         }
     }
 
-    Mapping m{0, ingest_key, name, util::iso8601_now(), egress_keys};
-    StreamMappingRow row{0, m.ingest_key, m.name, m.created_at, m.egress_keys};
-    if (!storage_->insert_mapping(row, &m.id)) {
+    Mapping m{0, ingest_key, name, util::iso8601_now(), egress_keys, {}};
+    StreamMappingRow row{0, m.ingest_key, m.name, m.created_at, m.egress_keys, {}};
+    if (!storage_->insert_mapping(row, &m.id, &m.egress_key_ids)) {
         result.error = CreateResult::Error::kConflict;
         return result;
     }
@@ -141,11 +143,23 @@ IdRegistry::CreateResult IdRegistry::update(const std::string& ingest_key,
     }
 
     StreamMappingRow row{updated.id, updated.ingest_key, updated.name, updated.created_at,
-                         updated.egress_keys};
-    if (!storage_->update_mapping(row)) {
+                         updated.egress_keys, {}};
+    std::vector<std::int64_t> key_ids;
+    if (!storage_->update_mapping(row, &key_ids) || key_ids.size() != updated.egress_keys.size()) {
         result.error = CreateResult::Error::kConflict;
         return result;
     }
+    // In the order the keys were added, as a reload reads them.
+    std::vector<std::size_t> order(key_ids.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return key_ids[a] < key_ids[b]; });
+    std::vector<std::string> keys;
+    updated.egress_key_ids.clear();
+    for (std::size_t i : order) {
+        keys.push_back(updated.egress_keys[i]);
+        updated.egress_key_ids.push_back(key_ids[i]);
+    }
+    updated.egress_keys = std::move(keys);
     for (const auto& ek : it->second.egress_keys) egress_to_ingest_.erase(ek);
     for (const auto& ek : updated.egress_keys) egress_to_ingest_[ek] = ingest_key;
     it->second = updated;
