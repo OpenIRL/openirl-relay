@@ -65,10 +65,11 @@ bool StreamRegistry::admit(const std::string& direction, const std::string& key,
 
 AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
                                                    const std::string& description,
-                                                   const std::string& remote_addr) {
+                                                   const std::string& remote_addr,
+                                                   bool admitted) {
     auto auth = authorizer();
     const IngestAuth decision = auth->authorize_ingest(key);
-    if (!admit("ingest", key, decision.allowed ? decision.stream_id : 0,
+    if (!admitted && !admit("ingest", key, decision.allowed ? decision.stream_id : 0,
                decision.allowed ? decision.ingest_key : "", remote_addr))
         return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};
@@ -117,9 +118,10 @@ void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {
 }
 
 AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
-                                                   const std::string& remote_addr) {
+                                                   const std::string& remote_addr,
+                                                   bool admitted) {
     const EgressAuth decision = authorizer()->authorize_egress(key);
-    if (!admit("egress", key, decision.allowed ? decision.stream_id : 0,
+    if (!admitted && !admit("egress", key, decision.allowed ? decision.stream_id : 0,
                decision.allowed ? decision.ingest_key : "", remote_addr))
         return {nullptr, DenyReason::kNotAuthorized};
     if (!decision.allowed) return {nullptr, decision.reason};

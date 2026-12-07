@@ -52,20 +52,30 @@ public:
     // Admission filters (feature-access-control), consulted before the
     // authorizer in acquire_*. Added by the plugin host; the first deny wins.
     void add_admission_filter(std::shared_ptr<AdmissionFilter> filter);
+    // Asks the admission filters about one connection, the first deny wins.
+    // An adapter with a handshake (SRT, SRTLA) asks here before the
+    // connection exists, unknown keys included (stream_id 0, ingest_key ""),
+    // so a filter sees every attempt, also a guessed key.
+    bool admit(const std::string& direction, const std::string& key, std::int64_t stream_id,
+               const std::string& ingest_key, const std::string& remote_addr);
     void remove_admission_filter(const std::shared_ptr<AdmissionFilter>& filter);
 
     // Publisher path: authorize the ingest key, get-or-create the live
     // Stream, attach the producer. Fail closed on unknown keys; reject a
     // second producer (kAlreadyActive).
     // `remote_addr` (peer IP, "" when unknown) is passed to admission filters.
+    // `admitted`: the adapter already asked them in its handshake (SRT), so
+    // they are not asked again; each connection is one admission.
     AcquireIngestResult acquire_ingest(const std::string& key, const std::string& description,
-                                       const std::string& remote_addr = "");
+                                       const std::string& remote_addr = "",
+                                       bool admitted = false);
     void release_ingest(const std::shared_ptr<Stream>& stream);
 
     // Consumer path: authorize the egress key, resolve to the live Stream.
     // Publisher offline -> kNotLive (players may retry).
     AcquireEgressResult acquire_egress(const std::string& key,
-                                       const std::string& remote_addr = "");
+                                       const std::string& remote_addr = "",
+                                       bool admitted = false);
 
     // Forcibly drop the publisher of a live stream (feature-kick). Returns true
     // if a publisher was present and dropped.
@@ -94,9 +104,6 @@ private:
     void janitor_loop();
     void emit_stats_samples();
     void emit_stream_event(const char* type, const Stream& stream, const char* data_json);
-    bool admit(const std::string& direction, const std::string& key, std::int64_t stream_id,
-               const std::string& ingest_key,
-               const std::string& remote_addr);
 
     const Options opts_;
 

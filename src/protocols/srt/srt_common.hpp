@@ -44,5 +44,7 @@ int socket_peer_latency_ms(SRTSOCKET sock);
 std::string peer_address(SRTSOCKET sock);
 // The peer's IP alone ("" when unknown): what admission filters match on.
 std::string peer_ip(SRTSOCKET sock);
+// The same for an address handed to a listen callback (nullptr -> "").
+std::string ip_of(const sockaddr* addr);
 
 } // namespace relay::protocols::srt

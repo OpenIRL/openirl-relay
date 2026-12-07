@@ -64,7 +64,7 @@ void SrtIngestAdapter::stop() {
 }
 
 int SrtIngestAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversion*/,
-                                      const sockaddr* /*peeraddr*/, const char* streamid) {
+                                      const sockaddr* peeraddr, const char* streamid) {
     // Pre-handshake gate: unknown/unmapped keys and keys that already have a
     // publisher never complete the handshake (fail closed). The producer is
     // attached post-accept.
@@ -75,7 +75,12 @@ int SrtIngestAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversio
         return -1;
     }
     const auto auth = self->registry_.authorizer()->authorize_ingest(normalized->key);
-    if (!auth.allowed) {
+    // The admission filters see every attempt here, a guessed key too, and a
+    // denied one is answered like an unknown key.
+    const bool admitted =
+        self->registry_.admit("ingest", normalized->key, auth.allowed ? auth.stream_id : 0,
+                              auth.allowed ? auth.ingest_key : "", ip_of(peeraddr));
+    if (!admitted || !auth.allowed) {
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 403);
         return -1;
     }
@@ -118,7 +123,8 @@ void SrtIngestAdapter::accept_loop() {
 
         const std::string peer = peer_address(sock);
         auto acquired =
-            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock));
+            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock),
+                                 /*admitted=*/true);
         if (!acquired.stream) {
             logger->warn("rejecting publisher {} for key '{}': {}", peer, normalized->key,
                          core::deny_reason_name(acquired.reason));

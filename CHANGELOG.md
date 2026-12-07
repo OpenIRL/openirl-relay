@@ -53,6 +53,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Relay names each event after its plugin (`access_control.rule.created`), so a
   plugin can speak neither for the Relay nor for another plugin.
 
+- SRT and SRTLA ask the admission filters (access control) in the handshake,
+  for unknown keys too: a denied publisher or player is refused before its
+  connection exists, and a filter sees every attempt, a guessed key included.
+
 ### Fixed
 
 - SRT and SRTLA passed `ip:port` to admission filters, which match on the IP

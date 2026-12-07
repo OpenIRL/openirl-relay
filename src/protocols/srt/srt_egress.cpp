@@ -61,7 +61,7 @@ void SrtEgressAdapter::stop() {
 }
 
 int SrtEgressAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversion*/,
-                                      const sockaddr* /*peeraddr*/, const char* streamid) {
+                                      const sockaddr* peeraddr, const char* streamid) {
     auto* self = static_cast<SrtEgressAdapter*>(opaque);
     const auto normalized = core::normalize_streamid(streamid ? streamid : "");
     if (!normalized || normalized->mode == core::StreamIdMode::kPublish) {
@@ -69,7 +69,11 @@ int SrtEgressAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversio
         return -1;
     }
     const auto auth = self->registry_.authorizer()->authorize_egress(normalized->key);
-    if (!auth.allowed) {
+    // As for publishers: every attempt reaches the admission filters.
+    const bool admitted =
+        self->registry_.admit("egress", normalized->key, auth.allowed ? auth.stream_id : 0,
+                              auth.allowed ? auth.ingest_key : "", ip_of(peeraddr));
+    if (!admitted || !auth.allowed) {
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 403);
         return -1;
     }
@@ -109,7 +113,7 @@ void SrtEgressAdapter::accept_loop() {
             continue;
         }
 
-        auto acquired = registry_.acquire_egress(normalized->key, peer_ip(sock));
+        auto acquired = registry_.acquire_egress(normalized->key, peer_ip(sock), /*admitted=*/true);
         if (!acquired.stream) {
             // Players retrying an offline stream or a revoked key are expected
             // — keep that off the default log level.

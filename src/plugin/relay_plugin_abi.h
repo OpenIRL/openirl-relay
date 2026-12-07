@@ -186,7 +186,9 @@ typedef struct RelayApiRouteVtable {
 
 /* Admission filter (feature-access-control): consulted at the adapter
  * admission point once the key is resolved and BEFORE a Stream is opened or a
- * player attached, so a denied origin never gets in. `direction` is "ingest"
+ * player attached, so a denied origin never gets in. Once per connection
+ * attempt, unknown keys included: SRT and SRTLA ask in the handshake, before
+ * the connection exists. `direction` is "ingest"
  * or "egress"; `key` is the key the client presented; `ingest_key` is the
  * stream it resolves to (the ingest key itself for a publisher, the mapped
  * stream for a player key; "" when the key is unknown); `stream_id` is that stream's id

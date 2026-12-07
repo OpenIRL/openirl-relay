@@ -252,3 +252,71 @@ TEST(SrtEndToEnd, AdmissionSeesThePeerIpWithoutAPort) {
     EXPECT_EQ(recorder->seen,
               (std::vector<std::string>{"ingest 127.0.0.1", "egress 127.0.0.1"}));
 }
+
+namespace {
+
+// Records every admission call and denies the keys it is told to.
+struct KeyRecorder : core::AdmissionFilter {
+    std::mutex mutex;
+    std::vector<std::string> seen; // "<direction> <key> <ingest_key> <stream_id> <ip>"
+    std::string deny_key;
+    bool admit(const std::string& direction, const std::string& key,
+               const std::string& ingest_key, std::int64_t stream_id,
+               const std::string& remote_addr) override {
+        std::lock_guard lock(mutex);
+        seen.push_back(direction + " " + key + " " + (ingest_key.empty() ? "-" : ingest_key) +
+                       " " + std::to_string(stream_id) + " " + remote_addr);
+        return key != deny_key;
+    }
+    std::vector<std::string> calls() {
+        std::lock_guard lock(mutex);
+        return seen;
+    }
+};
+
+} // namespace
+
+// A key guesser over SRT never got past the handshake, so no admission
+// filter ever saw the attempt and none could block the source.
+TEST(SrtEndToEnd, AnUnknownKeyReachesAdmissionInTheHandshake) {
+    Relay relay;
+    auto recorder = std::make_shared<KeyRecorder>();
+    relay.registry.add_admission_filter(recorder);
+    SrtClient publisher;
+    EXPECT_FALSE(publisher.connect(relay.ingest_port, "live_nope"));
+    EXPECT_EQ(srt_getrejectreason(publisher.sock), SRT_REJC_PREDEFINED + 403);
+    SrtClient player;
+    EXPECT_FALSE(player.connect(relay.egress_port, "play_nope"));
+    EXPECT_EQ(srt_getrejectreason(player.sock), SRT_REJC_PREDEFINED + 403);
+    EXPECT_EQ(recorder->calls(), (std::vector<std::string>{"ingest live_nope - 0 127.0.0.1",
+                                                           "egress play_nope - 0 127.0.0.1"}));
+}
+
+TEST(SrtEndToEnd, ADeniedPublisherIsRefusedInTheHandshakeLikeAnUnknownKey) {
+    Relay relay;
+    auto recorder = std::make_shared<KeyRecorder>();
+    recorder->deny_key = "live_a";
+    relay.registry.add_admission_filter(recorder);
+    SrtClient publisher;
+    EXPECT_FALSE(publisher.connect(relay.ingest_port, "live_a"));
+    EXPECT_EQ(srt_getrejectreason(publisher.sock), SRT_REJC_PREDEFINED + 403);
+    EXPECT_EQ(relay.registry.find_live("live_a"), nullptr);
+}
+
+// The handshake asks the filters; attaching the connection does not ask
+// again, so a filter that counts sees each connection once.
+TEST(SrtEndToEnd, AdmissionIsAskedOncePerConnection) {
+    Relay relay;
+    auto recorder = std::make_shared<KeyRecorder>();
+    relay.registry.add_admission_filter(recorder);
+    SrtClient publisher;
+    ASSERT_TRUE(publisher.connect(relay.ingest_port, "live_a"));
+    ASSERT_TRUE(relay.live("live_a"));
+    SrtClient player;
+    ASSERT_TRUE(player.connect(relay.egress_port, "play_a"));
+    std::this_thread::sleep_for(200ms);
+    const auto id = std::to_string(relay.ids->get("live_a")->id);
+    EXPECT_EQ(recorder->calls(),
+              (std::vector<std::string>{"ingest live_a live_a " + id + " 127.0.0.1",
+                                        "egress play_a live_a " + id + " 127.0.0.1"}));
+}
