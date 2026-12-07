@@ -185,6 +185,7 @@ add_library(relay_core STATIC
   src/license/activation.cpp
   src/plugin/plugin_host.cpp
   src/plugin/host_api.cpp
+  src/plugin/settings_store.cpp
   src/protocols/srt/srt_common.cpp
   src/protocols/srt/srt_ingest.cpp
   src/protocols/srt/srt_egress.cpp

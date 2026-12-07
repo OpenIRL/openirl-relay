@@ -2,6 +2,7 @@
 
 #include "build_info.hpp"
 #include "ids/sqlite_storage.hpp"
+#include "plugin/settings_store.hpp"
 #include "protocols/srt/srt_egress.hpp"
 #include "protocols/srt/srt_ingest.hpp"
 #include "protocols/srtla/srtla_ingest.hpp"
@@ -183,12 +184,8 @@ void Engine::start(const CredentialInput& credential) {
     };
     callbacks.on_settings_store = [this](const std::string& plugin_id,
                                          const std::optional<std::string>& document) {
-        if (!storage_->store_plugin_settings(plugin_id, document, util::iso8601_now()))
-            return false;
-        observers_.emit(core::Event{
-            document ? "plugin.settings.updated" : "plugin.settings.deleted", "api", 0, "",
-            nlohmann::json{{"plugin", plugin_id}}.dump()});
-        return true;
+        return plugin::store_settings(*storage_, observers_, plugin_id, document,
+                                      util::iso8601_now());
     };
     host_api_ = std::make_unique<plugin::HostApiBridge>(*registry_, flatten_config(),
                                                         std::move(callbacks));

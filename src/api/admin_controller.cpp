@@ -1,5 +1,7 @@
 #include "api/admin_controller.hpp"
 
+#include "core/actor.hpp"
+
 #include "api/http_server.hpp"
 #include "build_info.hpp"
 #include "util/time.hpp"
@@ -45,6 +47,23 @@ void set_error(httplib::Response& res, int status, const std::string& code,
     res.set_content(error_body(code, message), "application/json");
 }
 
+// What an update changed, for the stream.updated event: the name from and to,
+// the egress keys only by how many came and went (they are credentials).
+json stream_changes(const ids::Mapping& before, const ids::Mapping& after) {
+    json changes = json::object();
+    if (before.name != after.name) changes["name"] = {{"from", before.name}, {"to", after.name}};
+    const auto count_missing = [](const std::vector<std::string>& from,
+                                  const std::vector<std::string>& in) {
+        return std::count_if(from.begin(), from.end(), [&](const std::string& k) {
+            return std::find(in.begin(), in.end(), k) == in.end();
+        });
+    };
+    const auto added = count_missing(after.egress_keys, before.egress_keys);
+    const auto removed = count_missing(before.egress_keys, after.egress_keys);
+    if (added || removed) changes["egress_keys"] = {{"added", added}, {"removed", removed}};
+    return changes;
+}
+
 } // namespace
 
 AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry& ids,
@@ -60,7 +79,9 @@ AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry
 
 void AdminController::emit(const std::string& type, std::int64_t stream_id,
                            const std::string& ingest_key, const json& data) const {
-    if (observers_) observers_->emit(core::Event{type, "api", stream_id, ingest_key, data.dump()});
+    if (observers_)
+        observers_->emit(
+            core::Event{type, core::current_actor(), stream_id, ingest_key, data.dump()});
 }
 
 std::optional<ids::Mapping> AdminController::find_stream(const std::string& id) const {
@@ -273,7 +294,8 @@ void AdminController::mount(httplib::Server& server) {
                              registry_.revoke_egress(ek);
                      }
                      emit("stream.updated", result.mapping.id, ingest_key,
-                          {{"name", result.mapping.name}});
+                          {{"name", result.mapping.name},
+                           {"changes", stream_changes(*before, result.mapping)}});
                      set_json(res, 200, mapping_json(result.mapping, registry_));
                  });
 

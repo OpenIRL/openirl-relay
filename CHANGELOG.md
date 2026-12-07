@@ -27,7 +27,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Plugins can keep runtime settings: one JSON document per plugin, stored in
   the database and editable through the plugin's own management routes, e.g.
   from OpenIRL Console. A plugin reaches only its own document. Every change is
-  recorded in the audit trail (`plugin.settings.update`/`.delete`).
+  recorded in the audit trail (`plugin.settings.updated`/`.deleted`), which
+  names the plugin but never the document.
 - Protocol plugins can pass the client's IP when they authorize a key
   (`authorize_ingest_from`/`authorize_egress_from`), so access rules also
   apply to RTMP and RIST.
@@ -42,6 +43,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Event data never holds a key, and a deleted stream's id lets plugins drop
   what they keep for it (access rules). Stats samples carry the stream id too.
   Plugins must be rebuilt against the new header.
+- An event names who caused it: the API key whose request it came from, as
+  `<key name> (#<key id>)`, kicks included; `""` when the Relay itself acted
+  (a publisher connecting or leaving).
+- `stream.updated` says what changed: the name from and to, and how many
+  player keys were added and removed (never the keys themselves).
 
 ### Fixed
 

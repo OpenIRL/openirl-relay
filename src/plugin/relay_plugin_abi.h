@@ -116,13 +116,19 @@ typedef struct RelayStatsSample {
  *   plugin.settings.updated {"plugin"}            a plugin stored its settings
  *   plugin.settings.deleted {"plugin"}            ... or deleted them
  *
+ * stream.updated also carries "changes": {"name":{"from","to"}} when it was
+ * renamed and {"egress_keys":{"added","removed"}} (counts) when its player
+ * keys changed; {} when nothing did.
+ *
  * New types and new data fields may appear in later releases without an ABI
  * change: ignore what you do not know. data_json never holds a key or another
  * plugin's settings. */
 typedef struct RelayEvent {
     const char* type;
-    /* Who caused it: "api" for the management API, "" for the Relay itself
-     * (a publisher connecting, leaving or being dropped). */
+    /* Who caused it: the management API key whose request it came from, as
+     * "<key name> (#<key id>)" (a stream change, a kick, a plugin's settings
+     * change through its routes); "" for the Relay itself (a publisher connecting or
+     * leaving). Plain text for people to read. */
     const char* actor;
     /* The stream it concerns; 0 for none, or when a remote authorizer owns the
      * streams (then only ingest_key names it). */

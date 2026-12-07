@@ -1,6 +1,7 @@
 // Feature-plugin hooks: the ObserverHub fan-out, the registry
 // driving stream lifecycle + stats samples through it, and the plugin-host C
 // ABI wrappers for observers and management routes.
+#include "core/actor.hpp"
 #include "core/observer.hpp"
 #include "core/stream_registry.hpp"
 #include "ids/id_registry.hpp"
@@ -147,6 +148,42 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
     ASSERT_TRUE(acquired.stream);
     ASSERT_TRUE(registry.kick_stream("live_a"));
     EXPECT_EQ(obs->seen().back(), R"(stream.offline -#1 live_a {"reason":"kicked"})");
+}
+
+// A kick made while serving an API request names that request's key as the
+// actor; what publishers do on their own stays the Relay's.
+TEST(StreamRegistryObservers, AKickNamesTheKeyThatAskedForIt) {
+    core::ObserverHub hub;
+    auto obs = std::make_shared<RecordingObserver>();
+    hub.add(obs);
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    registry.set_observers(&hub);
+
+    auto acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
+    {
+        core::ActorScope request("console (#2)");
+        ASSERT_TRUE(registry.kick_stream("live_a"));
+    }
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline console (#2)#1 live_a {"reason":"kicked"})");
+
+    acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
+    EXPECT_EQ(obs->seen().back(), "stream.online -#1 live_a {}");
+}
+
+TEST(Actor, ScopesNestAndRestore) {
+    EXPECT_EQ(core::current_actor(), "");
+    {
+        core::ActorScope outer(core::api_key_actor(2, "console"));
+        EXPECT_EQ(core::current_actor(), "console (#2)");
+        {
+            core::ActorScope inner("");
+            EXPECT_EQ(core::current_actor(), "");
+        }
+        EXPECT_EQ(core::current_actor(), "console (#2)");
+    }
+    EXPECT_EQ(core::current_actor(), "");
 }
 
 TEST(StreamRegistryObservers, BondedSamplesCarryPeersJson) {

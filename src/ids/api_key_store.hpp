@@ -31,8 +31,14 @@ public:
     bool remove(std::int64_t id);
     std::vector<ApiKeyRow> list() const;
 
+    // The key a bearer token belongs to.
+    struct Identity {
+        std::int64_t id = 0;
+        std::string name;
+    };
     // Constant-time verification of a bearer token; touches last_used_at.
-    bool verify(const std::string& plaintext_key);
+    // nullopt when no enabled key matches.
+    std::optional<Identity> verify(const std::string& plaintext_key);
 
     static std::string hash_key(const std::string& plaintext);
 

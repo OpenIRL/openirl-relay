@@ -1,5 +1,7 @@
 #include "core/stream_registry.hpp"
 
+#include "core/actor.hpp"
+
 #include "util/log.hpp"
 
 #include <nlohmann/json.hpp>
@@ -95,11 +97,13 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
     return {stream, DenyReason::kNotFound};
 }
 
-// A publisher came or went: the Relay itself is the actor.
+// A publisher came or went: the Relay itself is the actor, unless an API
+// request caused it (a kick), which names its key.
 void StreamRegistry::emit_stream_event(const char* type, const Stream& stream,
                                        const char* data_json) {
     if (!observers_) return;
-    observers_->emit(Event{type, "", stream.stream_id(), stream.ingest_key(), data_json});
+    observers_->emit(
+        Event{type, current_actor(), stream.stream_id(), stream.ingest_key(), data_json});
 }
 
 void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {

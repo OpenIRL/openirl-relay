@@ -60,7 +60,7 @@ std::vector<ApiKeyRow> ApiKeyStore::list() const {
     return keys_;
 }
 
-bool ApiKeyStore::verify(const std::string& plaintext_key) {
+std::optional<ApiKeyStore::Identity> ApiKeyStore::verify(const std::string& plaintext_key) {
     const std::string hash = hash_key(plaintext_key);
     std::lock_guard lock(mutex_);
     for (auto& k : keys_) {
@@ -72,10 +72,10 @@ bool ApiKeyStore::verify(const std::string& plaintext_key) {
             const std::string now = util::iso8601_now();
             k.last_used_at = now;
             storage_->touch_api_key(k.id, now);
-            return true;
+            return Identity{k.id, k.name};
         }
     }
-    return false;
+    return std::nullopt;
 }
 
 } // namespace relay::ids
