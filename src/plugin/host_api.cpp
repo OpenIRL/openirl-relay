@@ -468,6 +468,7 @@ struct HostApiTrampolines {
         if (in->rtt_ms >= 0.0) s.rtt_ms = in->rtt_ms;
         if (in->latency_ms >= 0) s.latency_ms = in->latency_ms;
         if (in->quality >= 0.0) s.quality = in->quality;
+        if (in->delivered >= 0.0) s.delivered = in->delivered;
         if (in->jitter_ms >= 0.0) s.jitter_ms = in->jitter_ms;
         if (in->peers) {
             s.peers.reserve(in->peer_count);

@@ -28,6 +28,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `/stats` reports `delivered` for SRT and SRTLA publishers: the share of the
+  last second's packets that reached the player in time. It stands beside
+  `quality`, which counts the packets that arrived on the first try — a weak
+  link in a bond lowers `quality` while `delivered` stays at 100. An ingest
+  plugin reports it through `RelayPublisherStats.delivered` (plugin ABI,
+  appended; `-1` omits it), so RIST reports it too. The ABI now documents
+  `quality` as that first-try share, as the Relay has always used it.
+
 - Plugins can read a live stream in-process by its id (`stream_tap_open`,
   then `consumer_next` / `consumer_close`), for analysis without a key or a
   network hop. A tap is no player: it is not counted in `players` or the

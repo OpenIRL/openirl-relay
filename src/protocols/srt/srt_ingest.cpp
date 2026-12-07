@@ -167,6 +167,9 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
 
     auto last_stats = util::mono_now();
     std::uint64_t bytes_since_stats = 0;
+    // Totals at the last sample, for the delivered share of each interval.
+    std::int64_t received_before = 0;
+    std::int64_t dropped_before = 0;
 
     char buf[1500];
     for (;;) {
@@ -220,7 +223,14 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
                 s.uptime_s = static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::seconds>(now - started).count());
                 s.latency_ms = negotiated_latency;
-                s.quality = perf.pctRcvQuality; // receive-side delivered share, %
+                s.quality = perf.pctRcvQuality; // first-try share, % (link quality)
+                const std::int64_t received = perf.pktRecvUniqueTotal;
+                const std::int64_t dropped = perf.pktRcvDropTotal;
+                s.delivered = core::delivered_pct(
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0, received - received_before)),
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0, dropped - dropped_before)));
+                received_before = received;
+                dropped_before = dropped;
                 fill_bonded_stats(sock, s);
                 stream->update_publisher_stats(s);
             }

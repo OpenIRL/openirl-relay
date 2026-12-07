@@ -33,9 +33,17 @@ struct PublisherStats {
     // Negotiated latency; absent for protocols that negotiate none (RIST sizes
     // a receiver buffer instead — `buffer_ms` carries the meaning there).
     std::optional<std::int64_t> latency_ms;
-    // Delivered share in %, from SRT receive-side quality (whole stream,
-    // aggregate for bonded). Absent for transports that do not report it.
+    // Link quality in %: the share of packets that arrived on the first try
+    // (SRT pctRcvQuality, RIST's quality from its plugin; whole stream,
+    // aggregate for bonded). Retransmissions
+    // that came in time lower it, so a weak link in a bond shows here while
+    // the player gets everything. Absent for transports that do not report it.
     std::optional<double> quality;
+    // Delivered share in %: of the packets due in the last interval, those that
+    // reached the player in time (not dropped as too late). What the viewer
+    // gets. SRT/SRTLA here, RIST from its plugin; absent for transports that
+    // do not report it (RTMP: TCP loses nothing, it delays).
+    std::optional<double> delivered;
     // Connection-level jitter; absent when measured per link (SRT/SRTLA).
     std::optional<double> jitter_ms;
     std::vector<PeerStats> peers; // non-empty => bonded shape
@@ -45,5 +53,9 @@ struct PublisherStats {
 // also handed to observers as StatsSample::peers_json. A value
 // the transport does not measure is omitted, never sent as 0.
 nlohmann::json peers_to_json(const std::vector<PeerStats>& peers);
+
+// 100 * received / (received + dropped too late), for one interval's counts;
+// 100 when nothing arrived and nothing was dropped (no evidence of damage).
+double delivered_pct(std::uint64_t received, std::uint64_t dropped);
 
 } // namespace relay::core

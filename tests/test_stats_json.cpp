@@ -100,3 +100,32 @@ TEST(StatsJson, ErrorShape) {
     EXPECT_EQ(actual["status"], "error");
     EXPECT_EQ(actual["message"], "unknown player key");
 }
+
+TEST(StatsJson, DeliveredStandsBesideTheLinkQuality) {
+    core::PublisherStats s;
+    s.rtt_ms = 20.0;
+    s.quality = 92.5;    // first-pass: one link of the bond is weak
+    s.delivered = 100.0; // nothing reached the player late
+    const auto publisher = json::parse(api::StatsController::stats_json(s))["publisher"];
+    EXPECT_EQ(publisher["quality"], 92.5);
+    EXPECT_EQ(publisher["delivered"], 100.0);
+}
+
+TEST(StatsJson, DeliveredIsOmittedWhenTheTransportDoesNotMeasureIt) {
+    core::PublisherStats s;
+    s.rtt_ms = 20.0;
+    const auto publisher = json::parse(api::StatsController::stats_json(s))["publisher"];
+    EXPECT_FALSE(publisher.contains("delivered"));
+}
+
+TEST(DeliveredPct, SharesOfOnTimePackets) {
+    EXPECT_DOUBLE_EQ(core::delivered_pct(1000, 0), 100.0);
+    EXPECT_DOUBLE_EQ(core::delivered_pct(990, 10), 99.0);
+    EXPECT_DOUBLE_EQ(core::delivered_pct(0, 5), 0.0);
+}
+
+TEST(DeliveredPct, AnIdleSecondCountsAsDelivered) {
+    // Nothing arrived and nothing was dropped: no evidence of damage. A
+    // silent publisher shows as bitrate 0 and ends with the idle timeout.
+    EXPECT_DOUBLE_EQ(core::delivered_pct(0, 0), 100.0);
+}

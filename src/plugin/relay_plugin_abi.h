@@ -249,10 +249,16 @@ typedef struct RelayPublisherStats {
     uint32_t throughput_kbps; /* incl. retransmits */
     uint64_t uptime_s;
     int64_t latency_ms;       /* <0 omits it (protocol negotiates none) */
-    double quality;           /* delivered share in %, <0 omits it */
+    double quality;           /* link quality in %: the share that arrived on the
+                                 first try, retransmissions not counted; <0 omits it */
     double jitter_ms;         /* connection-level; <0 omits it */
     const RelayPublisherPeerStats* peers; /* NULL unless bonded */
     size_t peer_count;
+    /* Delivered share in %: of the packets due in this interval, those that
+     * reached the player in time, retransmissions included (not lost or
+     * dropped as too late). <0 omits it. A plugin that measures neither must
+     * set this and `quality` to -1: a zeroed struct reports 0 %. */
+    double delivered;
 } RelayPublisherStats;
 
 /* ---- advertised endpoint (plugin -> host) -------------------------------
