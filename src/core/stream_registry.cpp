@@ -287,6 +287,14 @@ std::shared_ptr<Stream> StreamRegistry::find_live(const std::string& ingest_key)
     return it == live_.end() ? nullptr : it->second;
 }
 
+std::shared_ptr<Stream> StreamRegistry::find_published(std::int64_t stream_id) const {
+    if (stream_id <= 0) return nullptr;
+    std::lock_guard lock(mutex_);
+    for (const auto& [key, stream] : live_)
+        if (stream->stream_id() == stream_id && stream->has_producer()) return stream;
+    return nullptr;
+}
+
 std::vector<StreamRegistry::LiveInfo> StreamRegistry::live_snapshot() const {
     std::vector<LiveInfo> out;
     std::lock_guard lock(mutex_);

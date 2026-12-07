@@ -403,6 +403,15 @@ typedef struct RelayHostApi {
      * of players dropped (0: none connected), <0 when the stream has no such
      * key or a remote authorizer owns the streams. */
     int (*kick_player_key)(int64_t stream_id, int64_t player_key_id);
+
+    /* Read a live stream in-process by its id (quality analysis), from the
+     * newest data on, like a player but not counted as one: it is not in
+     * "players" or the stats, and a stream with only taps left is torn down
+     * as if nobody watched. Read and close it with consumer_next /
+     * consumer_lag_events / consumer_close; consumer_next answers <0 once
+     * the publisher is gone for good. NULL when the stream has no publisher
+     * (or the id is unknown). No key is involved. */
+    RelayConsumer* (*stream_tap_open)(int64_t stream_id);
 } RelayHostApi;
 
 /* ---- the single exported entry point ------------------------------------ */

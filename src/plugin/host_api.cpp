@@ -388,6 +388,13 @@ struct HostApiTrampolines {
         return self().registry_.kick_player_key(stream_id, player_key_id);
     }
 
+    static RelayConsumer* stream_tap_open(std::int64_t stream_id) {
+        auto stream = self().registry_.find_published(stream_id);
+        if (!stream) return nullptr;
+        auto* c = new ConsumerWrapper{stream->open_tap(), {}, 0};
+        return reinterpret_cast<RelayConsumer*>(c);
+    }
+
     static int advertise_endpoint(const RelayEndpoint* e) {
         if (!e || !self().callbacks_.on_advertise_endpoint) return -1;
         auto logger = log::for_component("plugin");
@@ -670,6 +677,7 @@ HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
     api_.events_open = &HostApiTrampolines::events_open;
     api_.emit_event = &HostApiTrampolines::emit_event;
     api_.kick_player_key = &HostApiTrampolines::kick_player_key;
+    api_.stream_tap_open = &HostApiTrampolines::stream_tap_open;
 }
 
 HostApiBridge::~HostApiBridge() {

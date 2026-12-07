@@ -28,6 +28,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plugins can read a live stream in-process by its id (`stream_tap_open`,
+  then `consumer_next` / `consumer_close`), for analysis without a key or a
+  network hop. A tap is no player: it is not counted in `players` or the
+  stats and does not keep a stream alive.
 - Plugins can drop the players of one player key (`kick_player_key`, by the
   stream's and the key's ids); the key stays valid.
 - Player keys have ids: a stream answers `player_keys: [{"id", "key"}]` next

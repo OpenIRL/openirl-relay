@@ -117,6 +117,8 @@ public:
 
     // Live Stream lookup by canonical ingest key (stats/API), if any.
     std::shared_ptr<Stream> find_live(const std::string& ingest_key) const;
+    // The stream with this id while it has a publisher; nullptr otherwise.
+    std::shared_ptr<Stream> find_published(std::int64_t stream_id) const;
 
     // Snapshot of live streams for /api/v1/system usage counts.
     struct LiveInfo {

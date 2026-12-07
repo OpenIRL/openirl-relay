@@ -612,6 +612,52 @@ TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
     EXPECT_EQ(state.last_bitrate, 1234u);
 }
 
+// A plugin taps a live stream by id: it reads what the publisher pushes from
+// the newest data on, is no player (not counted, not revoked by key, does not
+// keep the stream), and ends with the publisher.
+TEST(HostApiTap, ReadsALiveStreamByIdWithoutCountingAsAPlayer) {
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    plugin::HostApiBridge bridge(registry, {}, {});
+    const RelayHostApi* api = bridge.api();
+    ASSERT_NE(api->stream_tap_open, nullptr);
+    EXPECT_EQ(api->stream_tap_open(1), nullptr); // no publisher yet
+    EXPECT_EQ(api->stream_tap_open(0), nullptr);
+    EXPECT_EQ(api->stream_tap_open(99), nullptr);
+
+    RelayStream* producer = nullptr;
+    ASSERT_EQ(api->authorize_ingest("live_a", "test://peer", &producer), 0);
+    const std::uint8_t before[] = {9};
+    api->stream_push(producer, before, sizeof(before));
+    RelayConsumer* tap = api->stream_tap_open(1);
+    ASSERT_NE(tap, nullptr);
+    const auto live = registry.find_live("live_a");
+    ASSERT_TRUE(live);
+    EXPECT_EQ(live->consumer_count(), 0);
+
+    const std::uint8_t a[] = {1, 2}, b[] = {3};
+    api->stream_push(producer, a, sizeof(a));
+    api->stream_push(producer, b, sizeof(b));
+    std::uint8_t buf[8];
+    ASSERT_EQ(api->consumer_next(tap, buf, sizeof(buf), 100), 2); // from the newest data on
+    EXPECT_EQ(buf[0], 1);
+    ASSERT_EQ(api->consumer_next(tap, buf, sizeof(buf), 100), 1);
+    EXPECT_EQ(buf[0], 3);
+    EXPECT_EQ(api->consumer_next(tap, buf, sizeof(buf), 0), 0);
+
+    EXPECT_EQ(registry.revoke_egress(""), 0); // a tap holds no key
+    bool players_seen = false;
+    for (const auto& info : registry.live_snapshot())
+        if (info.ingest_key == "live_a") players_seen = info.consumers != 0;
+    EXPECT_FALSE(players_seen);
+
+    api->stream_release(producer);
+    registry.teardown_expired(); // only a tap is left: torn down like an unwatched stream
+    int last = 0;
+    for (int i = 0; i < 50 && last >= 0; ++i) last = api->consumer_next(tap, buf, sizeof(buf), 20);
+    EXPECT_LT(last, 0);
+    api->consumer_close(tap);
+}
+
 TEST(HostApiBridgeConsumer, ReportsLagEvents) {
     auto opts = fast_opts();
     opts.ring_capacity_ms = 50;
