@@ -78,11 +78,12 @@ public:
     // direction is "ingest" or "egress"; key is what the client presented;
     // ingest_key is the stream it resolves to ("" when the key is unknown);
     // stream_id is that stream's id (0 when unknown, or when a remote
-    // authorizer owns the streams); remote_addr is the peer IP without a port
-    // ("" when unknown).
+    // authorizer owns the streams); player_key_id is the id of the player key
+    // a player presented (0 for a publisher or when unknown); remote_addr is
+    // the peer IP without a port ("" when unknown).
     virtual bool admit(const std::string& direction, const std::string& key,
                        const std::string& ingest_key, std::int64_t stream_id,
-                       const std::string& remote_addr) = 0;
+                       std::int64_t player_key_id, const std::string& remote_addr) = 0;
 };
 
 // Thread-safe fan-out to all registered observers. Held by the engine; passed

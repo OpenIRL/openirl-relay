@@ -71,15 +71,16 @@ void StreamRegistry::remove_admission_filter(const std::shared_ptr<AdmissionFilt
 // its key was valid or not, so admission never tells a blocked client which
 // keys exist.
 bool StreamRegistry::admit(const std::string& direction, const std::string& key,
-                           std::int64_t stream_id, const std::string& ingest_key,
-                           const std::string& remote_addr) {
+                           std::int64_t stream_id, std::int64_t player_key_id,
+                           const std::string& ingest_key, const std::string& remote_addr) {
     std::vector<std::shared_ptr<AdmissionFilter>> filters;
     {
         std::lock_guard lock(mutex_);
         filters = admission_;
     }
     for (const auto& f : filters)
-        if (!f->admit(direction, key, ingest_key, stream_id, remote_addr)) return false;
+        if (!f->admit(direction, key, ingest_key, stream_id, player_key_id, remote_addr))
+            return false;
     return true;
 }
 
@@ -90,7 +91,7 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
     auto auth = authorizer();
     const IngestAuth decision = auth->authorize_ingest(key);
     const bool let_in =
-        admitted || admit("ingest", key, decision.allowed ? decision.stream_id : 0,
+        admitted || admit("ingest", key, decision.allowed ? decision.stream_id : 0, 0,
                           decision.allowed ? decision.ingest_key : "", remote_addr);
     if (!decision.allowed) {
         refused("ingest", reason_name(decision.reason), 0, "", remote_addr);
@@ -154,6 +155,7 @@ AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
     const EgressAuth decision = authorizer()->authorize_egress(key);
     const bool let_in =
         admitted || admit("egress", key, decision.allowed ? decision.stream_id : 0,
+                          decision.allowed ? decision.player_key_id : 0,
                           decision.allowed ? decision.ingest_key : "", remote_addr);
     if (!decision.allowed) {
         refused("egress", reason_name(decision.reason), 0, "", remote_addr);
@@ -176,7 +178,7 @@ AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
 StreamRegistry::Screen StreamRegistry::screen_ingest(const std::string& key,
                                                      const std::string& remote_addr) {
     const IngestAuth decision = authorizer()->authorize_ingest(key);
-    const bool let_in = admit("ingest", key, decision.allowed ? decision.stream_id : 0,
+    const bool let_in = admit("ingest", key, decision.allowed ? decision.stream_id : 0, 0,
                               decision.allowed ? decision.ingest_key : "", remote_addr);
     if (!decision.allowed) {
         refused("ingest", reason_name(decision.reason), 0, "", remote_addr);
@@ -200,6 +202,7 @@ StreamRegistry::Screen StreamRegistry::screen_egress(const std::string& key,
                                                      const std::string& remote_addr) {
     const EgressAuth decision = authorizer()->authorize_egress(key);
     const bool let_in = admit("egress", key, decision.allowed ? decision.stream_id : 0,
+                          decision.allowed ? decision.player_key_id : 0,
                               decision.allowed ? decision.ingest_key : "", remote_addr);
     if (!decision.allowed) {
         refused("egress", reason_name(decision.reason), 0, "", remote_addr);
@@ -256,6 +259,11 @@ bool StreamRegistry::kick_stream(const std::string& ingest_key) {
     log::for_component("registry")->info("stream '{}' kicked (publisher dropped)",
                                          ingest_key);
     return true;
+}
+
+int StreamRegistry::kick_player_key(std::int64_t stream_id, std::int64_t player_key_id) {
+    const auto key = authorizer()->player_key(stream_id, player_key_id);
+    return key ? revoke_egress(*key) : -1;
 }
 
 int StreamRegistry::revoke_egress(const std::string& egress_key) {

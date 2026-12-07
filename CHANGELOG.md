@@ -9,6 +9,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking (plugin ABI):** an admission filter's `admit` takes the id of
+  the player key a player presented (`player_key_id`, after `stream_id`; 0 for
+  a publisher or an unknown key). Plugins with an admission filter must be
+  rebuilt.
 - **Breaking:** the management API addresses a stream by its id:
   `GET`/`PATCH`/`DELETE /api/v1/streams/<id>` instead of
   `/api/v1/streams/<ingest key>`. Stream responses carry the `id`. Ingest keys
@@ -24,6 +28,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plugins can drop the players of one player key (`kick_player_key`, by the
+  stream's and the key's ids); the key stays valid.
 - Player keys have ids: a stream answers `player_keys: [{"id", "key"}]` next
   to `egress_keys`. A key keeps its id while it stays on the stream; changing
   the keys no longer replaces the ones that stay, and an id is never handed

@@ -289,11 +289,11 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, std::int64_t stream_id,
+               const std::string& ingest_key, std::int64_t stream_id, std::int64_t player_key_id,
                const std::string& remote_addr) override {
         if (!vt_.admit) return true;
         return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(), stream_id,
-                         remote_addr.c_str()) == 0;
+                         player_key_id, remote_addr.c_str()) == 0;
     }
 
 private:
@@ -382,6 +382,10 @@ struct HostApiTrampolines {
     static int kick_stream(const char* ingest_key) {
         if (!ingest_key) return -1;
         return self().registry_.kick_stream(ingest_key) ? 1 : 0;
+    }
+
+    static int kick_player_key(std::int64_t stream_id, std::int64_t player_key_id) {
+        return self().registry_.kick_player_key(stream_id, player_key_id);
     }
 
     static int advertise_endpoint(const RelayEndpoint* e) {
@@ -665,6 +669,7 @@ HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
     api_.authorize_egress_from = &HostApiTrampolines::authorize_egress_from;
     api_.events_open = &HostApiTrampolines::events_open;
     api_.emit_event = &HostApiTrampolines::emit_event;
+    api_.kick_player_key = &HostApiTrampolines::kick_player_key;
 }
 
 HostApiBridge::~HostApiBridge() {

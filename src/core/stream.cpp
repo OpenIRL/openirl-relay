@@ -75,7 +75,8 @@ int Stream::revoke_consumers(const std::string& egress_key) {
     int revoked = 0;
     std::lock_guard lock(mutex_);
     for (Consumer* c : consumers_) {
-        if (c->egress_key() != egress_key) continue;
+        // One already revoked and not yet gone is not dropped again.
+        if (c->egress_key() != egress_key || c->revoked()) continue;
         c->revoke();
         ++revoked;
     }

@@ -59,7 +59,8 @@ public:
     // connection exists, unknown keys included (stream_id 0, ingest_key ""),
     // so a filter sees every attempt, also a guessed key.
     bool admit(const std::string& direction, const std::string& key, std::int64_t stream_id,
-               const std::string& ingest_key, const std::string& remote_addr);
+               std::int64_t player_key_id, const std::string& ingest_key,
+               const std::string& remote_addr);
     void remove_admission_filter(const std::shared_ptr<AdmissionFilter>& filter);
 
     // Publisher path: authorize the ingest key, get-or-create the live
@@ -108,6 +109,11 @@ public:
     // Withdraw a player key: live consumers holding it end on their next read
     // (mapping deleted or key rotated). Returns the number dropped.
     int revoke_egress(const std::string& egress_key);
+
+    // Drop the players of one player key, by the stream's and the key's ids
+    // (a plugin's host call). The number dropped; -1 when the authorizer has
+    // no such key.
+    int kick_player_key(std::int64_t stream_id, std::int64_t player_key_id);
 
     // Live Stream lookup by canonical ingest key (stats/API), if any.
     std::shared_ptr<Stream> find_live(const std::string& ingest_key) const;

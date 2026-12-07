@@ -34,6 +34,8 @@ public:
     // --- Authorizer (hot path: shared lock, per connection) ---
     core::IngestAuth authorize_ingest(const std::string& key) override;
     core::EgressAuth authorize_egress(const std::string& key) override;
+    std::optional<std::string> player_key(std::int64_t stream_id,
+                                          std::int64_t player_key_id) const override;
 
     // --- management CRUD (write-through) ---
     struct CreateResult {

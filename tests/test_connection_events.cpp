@@ -54,7 +54,7 @@ struct Connections : core::StreamObserver {
 };
 
 struct Deny : core::AdmissionFilter {
-    bool admit(const std::string&, const std::string&, const std::string&, std::int64_t,
+    bool admit(const std::string&, const std::string&, const std::string&, std::int64_t, std::int64_t,
                const std::string&) override {
         return false;
     }

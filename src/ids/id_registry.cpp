@@ -53,8 +53,23 @@ core::EgressAuth IdRegistry::authorize_egress(const std::string& key) {
     auto it = egress_to_ingest_.find(key);
     if (it == egress_to_ingest_.end()) return {false, core::DenyReason::kNotFound, {}};
     const auto stream = by_ingest_.find(it->second);
-    return {true, core::DenyReason::kNotFound, it->second,
-            stream == by_ingest_.end() ? 0 : stream->second.id};
+    if (stream == by_ingest_.end()) return {true, core::DenyReason::kNotFound, it->second, 0, 0};
+    const Mapping& m = stream->second;
+    const auto at = std::find(m.egress_keys.begin(), m.egress_keys.end(), key);
+    const auto index = static_cast<std::size_t>(at - m.egress_keys.begin());
+    return {true, core::DenyReason::kNotFound, it->second, m.id,
+            index < m.egress_key_ids.size() ? m.egress_key_ids[index] : 0};
+}
+
+std::optional<std::string> IdRegistry::player_key(std::int64_t stream_id,
+                                                  std::int64_t player_key_id) const {
+    std::shared_lock lock(mutex_);
+    const auto id = id_to_ingest_.find(stream_id);
+    if (id == id_to_ingest_.end() || player_key_id <= 0) return std::nullopt;
+    const Mapping& m = by_ingest_.at(id->second);
+    for (std::size_t i = 0; i < m.egress_key_ids.size() && i < m.egress_keys.size(); ++i)
+        if (m.egress_key_ids[i] == player_key_id) return m.egress_keys[i];
+    return std::nullopt;
 }
 
 IdRegistry::CreateResult IdRegistry::create(const std::string& name, std::string ingest_key,

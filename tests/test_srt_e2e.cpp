@@ -224,7 +224,7 @@ struct AddrRecorder : core::AdmissionFilter {
     std::mutex mutex;
     std::vector<std::string> seen;
     bool admit(const std::string& direction, const std::string&, const std::string&,
-               std::int64_t, const std::string& remote_addr) override {
+               std::int64_t, std::int64_t, const std::string& remote_addr) override {
         std::lock_guard lock(mutex);
         seen.push_back(direction + " " + remote_addr);
         return true;
@@ -261,7 +261,7 @@ struct KeyRecorder : core::AdmissionFilter {
     std::vector<std::string> seen; // "<direction> <key> <ingest_key> <stream_id> <ip>"
     std::string deny_key;
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, std::int64_t stream_id,
+               const std::string& ingest_key, std::int64_t stream_id, std::int64_t,
                const std::string& remote_addr) override {
         std::lock_guard lock(mutex);
         seen.push_back(direction + " " + key + " " + (ingest_key.empty() ? "-" : ingest_key) +
