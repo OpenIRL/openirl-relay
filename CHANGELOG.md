@@ -7,6 +7,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-08
+
 ### Changed
 
 - **Breaking (plugin ABI):** an admission filter's `admit` takes the id of
@@ -25,6 +27,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `ingest_key`, and answers an unknown id with 404. Patterns that capture
   `ingest_key` (`/streams/:ingest_key+`) are refused, so plugins built for 2.0
   that register such a route fail to load.
+
+- A key is now resolved before the admission filters run. A client they block
+  is still answered "not authorized", whether its key exists or not.
+- Bundled plugins: OpenIRL Relay plugins 1.0.0.
 
 ### Added
 
@@ -93,11 +99,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - SRT and SRTLA passed `ip:port` to admission filters, which match on the IP
   alone, so access rules never matched an SRT client.
 
-### Changed
-
-- A key is now resolved before the admission filters run. A client they block
-  is still answered "not authorized", whether its key exists or not.
-
 ## [2.0.1] - 2026-12-06
 
 ### Changed
@@ -129,6 +130,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Built on the OpenIRL SRT fork `v1.5.7+openirl.0` (Haivision SRT 1.5.7).
 
 
-[Unreleased]: https://github.com/OpenIRL/openirl-relay/compare/2.0.1...HEAD
+[Unreleased]: https://github.com/OpenIRL/openirl-relay/compare/2.1.0...HEAD
+[2.1.0]: https://github.com/OpenIRL/openirl-relay/compare/2.0.1...2.1.0
 [2.0.1]: https://github.com/OpenIRL/openirl-relay/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/OpenIRL/openirl-relay/releases/tag/2.0.0
