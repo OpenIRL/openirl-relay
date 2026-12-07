@@ -129,7 +129,7 @@ TEST(IdRegistry, FindsAMappingById) {
     ASSERT_TRUE(found);
     EXPECT_EQ(found->ingest_key, "publish/live/a");
 
-    const auto renamed = ids.update(created.mapping.ingest_key, {.name = "B"});
+    const auto renamed = ids.update(created.mapping.ingest_key, {.name = "B", .egress_keys = std::nullopt});
     EXPECT_EQ(renamed.mapping.id, created.mapping.id);
     EXPECT_EQ(ids.get_by_id(created.mapping.id)->name, "B");
 
