@@ -38,9 +38,21 @@ INSERT INTO stream_ids (publisher, player, description, created_at) VALUES
 INSERT INTO api_keys (key_hash, name, permissions) VALUES ('00', 'admin', 'admin');
 SQL
 
-# New database: the relay's schema, taken from the source.
-sed -n '/^CREATE TABLE IF NOT EXISTS stream_mappings/,/^)sql"/p' "$ROOT/src/ids/sqlite_storage.cpp" \
-    | sed '$d' | sqlite3 "$T/relay.db"
+# New database: the relay's schema, taken from the source. The columns of
+# stream_mappings and egress_keys are constants (the id upgrade reuses them).
+SRC="$ROOT/src/ids/sqlite_storage.cpp"
+columns() {  # columns <constant>: the column list of a table, "( ... );"
+    sed -n "/$1 = R\"sql(/,/)sql\";/p" "$SRC" | sed -e '1s/.*R"sql(//' -e '$s/)sql";//'
+}
+{
+    echo "CREATE TABLE IF NOT EXISTS stream_mappings $(columns kStreamMappingsColumns)"
+    echo "CREATE TABLE IF NOT EXISTS egress_keys $(columns kEgressKeysColumns)"
+    sed -n '/^CREATE TABLE IF NOT EXISTS api_keys/,/^)sql"/p' "$SRC" | sed '$d'
+} | sqlite3 "$T/relay.db"
+for table in stream_mappings egress_keys api_keys; do
+    [ "$(sqlite3 "$T/relay.db" "SELECT count(*) FROM sqlite_master WHERE name = '$table'")" = 1 ] \
+        || { echo "FAIL schema: $table not found in $SRC"; exit 1; }
+done
 sqlite3 "$T/relay.db" <<'SQL'
 INSERT INTO stream_mappings (ingest_key, name, created_at) VALUES ('live_taken', 'existing', '2026-01-01T00:00:00Z');
 INSERT INTO egress_keys (mapping_id, egress_key, created_at) VALUES (1, 'play_used', '2026-01-01T00:00:00Z');
