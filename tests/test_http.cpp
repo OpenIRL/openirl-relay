@@ -92,20 +92,27 @@ TEST(PluginRoutePattern, CompilesTheDocumentedSyntax) {
     ASSERT_TRUE(entries.has_value());
     EXPECT_EQ(entries->regex, "/entries");
     EXPECT_TRUE(entries->params.empty());
+    EXPECT_FALSE(entries->stream);
 
-    // A stream key is the tail of the route and keeps its slashes.
-    auto streams = compile_plugin_route("/streams/:ingest_key+");
+    // A stream is addressed by its id, one segment, anywhere in the path.
+    auto streams = compile_plugin_route("/streams/:stream_id");
     ASSERT_TRUE(streams.has_value());
-    EXPECT_EQ(streams->regex, "/streams/(.+)");
-    EXPECT_EQ(streams->params, std::vector<std::string>{"ingest_key"});
+    EXPECT_EQ(streams->regex, "/streams/([^/]+)");
+    EXPECT_EQ(streams->params, std::vector<std::string>{"stream_id"});
+    EXPECT_TRUE(streams->stream);
 
-    auto mixed = compile_plugin_route("/players/:player_id/v1.0/streams/:ingest_key+");
-    ASSERT_TRUE(mixed.has_value());
-    EXPECT_EQ(mixed->regex, R"(/players/([^/]+)/v1\.0/streams/(.+))");
-    EXPECT_EQ(mixed->params, (std::vector<std::string>{"player_id", "ingest_key"}));
+    auto below = compile_plugin_route("/streams/:stream_id/players/:player_id");
+    ASSERT_TRUE(below.has_value());
+    EXPECT_EQ(below->regex, "/streams/([^/]+)/players/([^/]+)");
+    EXPECT_EQ(below->params, (std::vector<std::string>{"stream_id", "player_id"}));
 
-    EXPECT_EQ(plugin_route_path(kKickPlugin, "/streams/:ingest_key+"),
-              "/api/v1/plugins/kick/streams/:ingest_key+");
+    auto greedy = compile_plugin_route("/files/v1.0/:path+");
+    ASSERT_TRUE(greedy.has_value());
+    EXPECT_EQ(greedy->regex, R"(/files/v1\.0/(.+))");
+    EXPECT_EQ(greedy->params, std::vector<std::string>{"path"});
+
+    EXPECT_EQ(plugin_route_path(kKickPlugin, "/streams/:stream_id"),
+              "/api/v1/plugins/kick/streams/:stream_id");
 }
 
 TEST(PluginRoutePattern, NamespaceIsTheShortenedManifestId) {
@@ -142,9 +149,17 @@ TEST(PluginRoutePattern, RejectsEverythingOutsideTheNamespaceSyntax) {
     EXPECT_FALSE(compile_plugin_route("/streams/:"));
     EXPECT_FALSE(compile_plugin_route("/streams/:1key"));
     EXPECT_FALSE(compile_plugin_route("/streams/:key/:key"));
-    // A key (or any greedy capture) is never followed by more path.
-    EXPECT_FALSE(compile_plugin_route("/streams/:ingest_key+/kick", &error));
+    // A greedy capture is never followed by more path.
+    EXPECT_FALSE(compile_plugin_route("/files/:path+/meta", &error));
     EXPECT_NE(error.find("last segment"), std::string::npos) << error;
+    // Keys are credentials and stay out of paths: the host fills ingest_key
+    // from :stream_id, a plugin cannot capture it.
+    for (const char* key_route : {"/streams/:ingest_key+", "/streams/:ingest_key"}) {
+        EXPECT_FALSE(compile_plugin_route(key_route, &error)) << key_route;
+        EXPECT_NE(error.find(":stream_id"), std::string::npos) << error;
+    }
+    EXPECT_FALSE(compile_plugin_route("/streams/:stream_id+", &error));
+    EXPECT_NE(error.find("one segment"), std::string::npos) << error;
 }
 
 TEST(PluginRouter, RejectsBadRegistrations) {
@@ -158,7 +173,7 @@ TEST(PluginRouter, RejectsBadRegistrations) {
     EXPECT_NE(error.find("TRACE"), std::string::npos) << error;
     EXPECT_FALSE(router.add(kKickPlugin, "POST", "/api/v1/streams/:ingest_key/kick",
                             &echo_route, &error));
-    EXPECT_TRUE(router.add(kKickPlugin, "POST", "/streams/:ingest_key+", &echo_route, &error));
+    EXPECT_TRUE(router.add(kKickPlugin, "POST", "/streams/:stream_id", &echo_route, &error));
 
     // A second id that shortens to the same name cannot take over the namespace.
     EXPECT_FALSE(router.add("feature.kick", "GET", "/other", &echo_route, &error));
@@ -170,77 +185,107 @@ TEST(PluginRouter, RejectsBadRegistrations) {
 
 TEST(PluginRouter, ServesPluginRoutesInTheirNamespace) {
     MgmtListener mgmt;
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
-    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:ingest_key+", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:stream_id", &echo_route));
+    const auto id = std::to_string(mgmt.ids->get("live_a")->id);
 
     const auto history =
-        mgmt.get("/api/v1/plugins/stats_history/streams/live_a?points=240");
+        mgmt.get("/api/v1/plugins/stats_history/streams/" + id + "?points=240");
     ASSERT_TRUE(history);
     EXPECT_EQ(history->status, 200);
     auto body = nlohmann::json::parse(history->body);
     EXPECT_EQ(body["method"], "GET");
+    EXPECT_EQ(body["params"]["stream_id"], id);
     EXPECT_EQ(body["params"]["ingest_key"], "live_a");
     EXPECT_EQ(body["query"], "points=240");
 
     // Same pattern, other plugin, other method: namespaces do not mix.
-    const auto kick = mgmt.post("/api/v1/plugins/kick/streams/live_a");
+    const auto kick = mgmt.post("/api/v1/plugins/kick/streams/" + id);
     ASSERT_TRUE(kick);
     EXPECT_EQ(kick->status, 200);
     EXPECT_EQ(nlohmann::json::parse(kick->body)["method"], "POST");
 
-    const auto wrong_method = mgmt.get("/api/v1/plugins/kick/streams/live_a");
+    const auto wrong_method = mgmt.get("/api/v1/plugins/kick/streams/" + id);
     ASSERT_TRUE(wrong_method);
     EXPECT_EQ(wrong_method->status, 404);
 }
 
 TEST(PluginRouter, RemovingAPluginDropsOnlyItsRoutes) {
     MgmtListener mgmt;
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
-    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:ingest_key+", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:stream_id", &echo_route));
+    const auto id = std::to_string(mgmt.ids->get("live_a")->id);
 
     mgmt.plugins.remove_plugin(kHistoryPlugin);
 
-    const auto history = mgmt.get("/api/v1/plugins/stats_history/streams/live_a");
+    const auto history = mgmt.get("/api/v1/plugins/stats_history/streams/" + id);
     ASSERT_TRUE(history);
     EXPECT_EQ(history->status, 404);
-    const auto kick = mgmt.post("/api/v1/plugins/kick/streams/live_a");
+    const auto kick = mgmt.post("/api/v1/plugins/kick/streams/" + id);
     ASSERT_TRUE(kick);
     EXPECT_EQ(kick->status, 200);
 
     // The namespace is free again for a reload of the same plugin.
-    EXPECT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
+    EXPECT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
 }
 
-TEST(PluginRouter, KeysWithSlashesWorkOnBothSides) {
+TEST(PluginRouter, AStreamIdReachesThePluginWithItsKey) {
     MgmtListener mgmt;
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
-    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:ingest_key+", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:stream_id/players/:player",
+                                 &echo_route));
+    const auto id = std::to_string(mgmt.ids->get("publish/live/abc1234")->id);
 
-    // The plugin routes receive a path-like key whole.
-    const auto history = mgmt.get(
-        "/api/v1/plugins/stats_history/streams/publish/live/abc1234");
-    ASSERT_TRUE(history);
-    EXPECT_EQ(history->status, 200);
-    EXPECT_EQ(nlohmann::json::parse(history->body)["params"]["ingest_key"],
-              "publish/live/abc1234");
-    const auto kick =
-        mgmt.post("/api/v1/plugins/kick/streams/publish/live/abc1234");
+    // A path-like key arrives whole, though the path holds only the id.
+    const auto kick = mgmt.post("/api/v1/plugins/kick/streams/" + id + "/players/7");
     ASSERT_TRUE(kick);
-    EXPECT_EQ(nlohmann::json::parse(kick->body)["params"]["ingest_key"],
-              "publish/live/abc1234");
+    ASSERT_EQ(kick->status, 200);
+    const auto params = nlohmann::json::parse(kick->body)["params"];
+    EXPECT_EQ(params["ingest_key"], "publish/live/abc1234");
+    EXPECT_EQ(params["stream_id"], id);
+    EXPECT_EQ(params["player"], "7");
+}
 
-    // And the built-in mapping route still owns everything below
-    // /api/v1/streams/, slashes included: nothing shadows it.
-    const auto mapping = mgmt.get("/api/v1/streams/publish/live/abc1234");
+TEST(PluginRouter, AnUnknownStreamNeverReachesThePlugin) {
+    MgmtListener mgmt;
+    int calls = 0;
+    ASSERT_TRUE(mgmt.plugins.add(kKickPlugin, "POST", "/streams/:stream_id",
+                                 [&calls](const relay::core::ApiRequest& req) {
+                                     ++calls;
+                                     return echo_route(req);
+                                 }));
+    const auto deleted = mgmt.ids->get("live_a")->id;
+    ASSERT_TRUE(mgmt.ids->remove("live_a"));
+
+    for (const std::string& stream : {std::to_string(deleted), std::string("999"),
+                                     std::string("live_a"), std::string("0"),
+                                     std::string("-1"), std::string("01")}) {
+        const auto kick = mgmt.post("/api/v1/plugins/kick/streams/" + stream);
+        ASSERT_TRUE(kick) << stream;
+        EXPECT_EQ(kick->status, 404) << stream;
+        EXPECT_NE(kick->body.find("unknown stream"), std::string::npos) << stream;
+    }
+    // A key with slashes does not even match the one-segment route.
+    const auto slashes = mgmt.post("/api/v1/plugins/kick/streams/publish/live/abc1234");
+    ASSERT_TRUE(slashes);
+    EXPECT_EQ(slashes->status, 404);
+    EXPECT_EQ(calls, 0);
+}
+
+TEST(PluginRouter, BuiltInStreamRoutesAreNotShadowed) {
+    MgmtListener mgmt;
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
+
+    // The built-in mapping route addresses streams by id; nothing shadows it.
+    const auto id = mgmt.ids->get("publish/live/abc1234")->id;
+    const auto mapping = mgmt.get("/api/v1/streams/" + std::to_string(id));
     ASSERT_TRUE(mapping);
     EXPECT_EQ(mapping->status, 200);
     EXPECT_EQ(nlohmann::json::parse(mapping->body)["ingest_key"], "publish/live/abc1234");
 
-    // The old plugin paths are plain (unknown) keys again.
+    // The old plugin paths below a stream are not routes.
     const auto old_history = mgmt.get("/api/v1/streams/live_a/stats/history");
     ASSERT_TRUE(old_history);
     EXPECT_EQ(old_history->status, 404);
-    EXPECT_NE(old_history->body.find("unknown ingest key"), std::string::npos);
 }
 
 TEST(PluginRouter, OneSegmentParametersStopAtASlash) {
@@ -259,9 +304,9 @@ TEST(PluginRouter, OneSegmentParametersStopAtASlash) {
 
 TEST(PluginRouter, UnknownPluginOrRouteIs404AndTheNamespaceIsBehindAuth) {
     MgmtListener mgmt;
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
 
-    for (const char* path : {"/api/v1/plugins/nope/streams/live_a",
+    for (const char* path : {"/api/v1/plugins/nope/streams/1",
                              "/api/v1/plugins/stats_history/other",
                              "/api/v1/plugins/stats_history"}) {
         const auto missing = mgmt.get(path);
@@ -271,27 +316,28 @@ TEST(PluginRouter, UnknownPluginOrRouteIs404AndTheNamespaceIsBehindAuth) {
     }
 
     const auto anon = mgmt.get(
-        "/api/v1/plugins/stats_history/streams/live_a", /*authed=*/false);
+        "/api/v1/plugins/stats_history/streams/1", /*authed=*/false);
     ASSERT_TRUE(anon);
     EXPECT_EQ(anon->status, 401);
 }
 
 TEST(PluginRouter, ARouteCanBeAddedAndReplacedWhileServing) {
     MgmtListener mgmt;
-    const char* path = "/api/v1/plugins/stats_history/streams/live_a";
+    const std::string path =
+        "/api/v1/plugins/stats_history/streams/" + std::to_string(mgmt.ids->get("live_a")->id);
 
     const auto before = mgmt.get(path);
     ASSERT_TRUE(before);
     EXPECT_EQ(before->status, 404);
 
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+", &echo_route));
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id", &echo_route));
     const auto loaded = mgmt.get(path);
     ASSERT_TRUE(loaded);
     EXPECT_EQ(loaded->status, 200);
 
     // A reloaded plugin registers the same route again: the new handler wins,
     // the old one (code that may be unloaded by then) is never called again.
-    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:ingest_key+",
+    ASSERT_TRUE(mgmt.plugins.add(kHistoryPlugin, "GET", "/streams/:stream_id",
                                  [](const relay::core::ApiRequest&) {
                                      relay::core::ApiResponse resp;
                                      resp.body = "{\"reloaded\":true}";

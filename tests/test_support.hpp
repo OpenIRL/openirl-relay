@@ -103,7 +103,8 @@ public:
 
     std::vector<ids::StreamMappingRow> load_mappings() override { return mappings_; }
 
-    bool insert_mapping(const ids::StreamMappingRow& row, std::int64_t* id_out) override {
+    bool insert_mapping(const ids::StreamMappingRow& row, std::int64_t* id_out,
+                        std::vector<std::int64_t>* key_ids_out = nullptr) override {
         for (const auto& m : mappings_) {
             if (m.ingest_key == row.ingest_key) return false;
             for (const auto& e : m.egress_keys)
@@ -112,16 +113,32 @@ public:
         }
         auto copy = row;
         copy.id = next_id_++;
+        copy.egress_key_ids.clear();
+        for (std::size_t i = 0; i < copy.egress_keys.size(); ++i)
+            copy.egress_key_ids.push_back(next_key_id_++);
         if (id_out) *id_out = copy.id;
+        if (key_ids_out) *key_ids_out = copy.egress_key_ids;
         mappings_.push_back(std::move(copy));
         return true;
     }
 
-    bool update_mapping(const ids::StreamMappingRow& row) override {
+    // Like SQLite: a key that stays keeps its id; ids are never reused.
+    bool update_mapping(const ids::StreamMappingRow& row,
+                        std::vector<std::int64_t>* key_ids_out = nullptr) override {
         for (auto& m : mappings_) {
             if (m.ingest_key == row.ingest_key) {
+                std::vector<std::int64_t> ids;
+                for (const auto& key : row.egress_keys) {
+                    const auto it = std::find(m.egress_keys.begin(), m.egress_keys.end(), key);
+                    ids.push_back(it == m.egress_keys.end()
+                                      ? next_key_id_++
+                                      : m.egress_key_ids[static_cast<std::size_t>(
+                                            it - m.egress_keys.begin())]);
+                }
                 m.name = row.name;
                 m.egress_keys = row.egress_keys;
+                m.egress_key_ids = ids;
+                if (key_ids_out) *key_ids_out = std::move(ids);
                 return true;
             }
         }
@@ -178,6 +195,7 @@ public:
 
 private:
     std::int64_t next_id_ = 1;
+    std::int64_t next_key_id_ = 1;
     std::vector<ids::StreamMappingRow> mappings_;
     std::vector<ids::ApiKeyRow> api_keys_;
 };

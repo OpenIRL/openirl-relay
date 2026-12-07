@@ -120,7 +120,8 @@ While a publisher is connected over a single link:
 | `uptime` | s | always present |
 | `rtt` | ms | single link only — replaced by `peers` when bonded |
 | `latency` | ms | omitted when the protocol negotiates none (e.g. RIST) |
-| `quality`, `jitter` | %, ms | only when the transport measures them |
+| `quality`, `jitter` | %, ms | only when the transport measures them; `quality` is the share that arrived on the first try (SRT, SRTLA, RIST), so a weak link in a bond lowers it even when the player gets everything |
+| `delivered` | % | SRT, SRTLA, RIST: the share of the last second's packets that reached the player in time, retransmissions included (not lost or dropped as too late). Absent for RTMP: TCP loses nothing, it delays |
 
 With a **bonded** ingest (SRTLA, RIST) there is no connection-level `rtt`.
 Per-link values move into `peers` instead:

@@ -152,16 +152,19 @@ Two disjoint path spaces share the management listener:
 Rules (enforced in `src/api/plugin_routes.cpp`, covered by `tests/test_http.cpp`):
 
 - A plugin passes `register_api_route` a pattern **relative** to its namespace
-  (`/streams/:ingest_key+`); the host prefixes `/api/v1/plugins/<plugin name>`,
+  (`/streams/:stream_id`); the host prefixes `/api/v1/plugins/<plugin name>`,
   the manifest id without `openirl.` and, for feature plugins, without
   `feature.` (`openirl.feature.kick` → `/api/v1/plugins/kick/…`,
   `openirl.ingest.rtmp` → `/api/v1/plugins/ingest.rtmp/…`). An absolute path is
   refused and fails the plugin's `init`; so does a name another plugin owns.
 - **Never add a built-in route under `/api/v1/plugins/`**, and never route
-  anything *below* `/api/v1/streams/<key>`: stream keys may contain `/`
-  (legacy `publish/live/abc1234`), so the key capture is greedy and
-  `<key>/kick` cannot be told apart from a key ending in `/kick`.
-- A stream key is always the **tail** of a path (`:name+`, last segment only).
+  anything *below* `/api/v1/streams/<id>`: that route captures greedily, so
+  every path below it answers the same `not_found`. Built-in routes address a
+  stream by its id, never by a key: keys are credentials and stay out of
+  paths and access logs.
+- A stream is addressed by its id (`:stream_id`), never by its key. The host
+  resolves the id, adds `ingest_key` to the route's params and answers an
+  unknown id with 404 itself; a pattern that captures `ingest_key` is refused.
 - Do not add routes to the httplib table after `HttpServer::start()`; it is
   not safe to modify while serving. That is what the `PluginRouter` is for.
 

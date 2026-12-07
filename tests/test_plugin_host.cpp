@@ -239,7 +239,7 @@ TEST_F(PluginHostLifecycle, UnloadHookRunsWhileRegistrationsAreStillUsable) {
     std::vector<std::string> unloaded;
     h.host->set_unload_hook([&](const std::string& id) {
         unloaded.push_back(id);
-        for (auto& o : h.observers) o->on_stream_started("live_a");
+        for (auto& o : h.observers) o->on_event({"stream.online", "", 1, "live_a", "{}"});
         h.observers.clear();
     });
     ASSERT_TRUE(h.host->load_one(h.f.stage()));
@@ -259,7 +259,7 @@ TEST_F(PluginHostLifecycle, RegistrationHeldPastUnloadKeepsLibraryMapped) {
     h.host->unload_all();
 
     // The library closes once the last registration referencing it is gone.
-    h.observers.front()->on_stream_started("live_a");
+    h.observers.front()->on_event({"stream.online", "", 1, "live_a", "{}"});
     h.observers.clear();
     SUCCEED();
 }

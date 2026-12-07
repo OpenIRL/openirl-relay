@@ -165,8 +165,9 @@ std::shared_ptr<core::Authorizer> wrap_authorizer_vtable(const RelayAuthorizerVt
 
 namespace {
 
-// Observer wrapper around a plugin vtable. Owns the plugin's self
-// pointer for its lifetime; every callback is optional.
+// Observer wrapper around a plugin vtable: events and stats samples, as C
+// structs valid for the call. Owns the plugin's self pointer for its
+// lifetime; every callback is optional.
 class VtObserver : public core::StreamObserver {
 public:
     // Destroyed last: keeps the plugin's code mapped until destroy() returns.
@@ -179,16 +180,17 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
 
-    void on_stream_started(const std::string& ingest_key) override {
-        if (vt_.on_stream_started) vt_.on_stream_started(self_, ingest_key.c_str());
-    }
-    void on_stream_stopped(const std::string& ingest_key) override {
-        if (vt_.on_stream_stopped) vt_.on_stream_stopped(self_, ingest_key.c_str());
+    void on_event(const core::Event& e) override {
+        if (!vt_.on_event) return;
+        const RelayEvent c{e.type.c_str(), e.actor.c_str(), e.stream_id, e.ingest_key.c_str(),
+                           e.data_json.c_str()};
+        vt_.on_event(self_, &c);
     }
     void on_stats_sample(const core::StatsSample& s) override {
         if (!vt_.on_stats_sample) return;
         RelayStatsSample c{};
         c.ingest_key = s.ingest_key.c_str();
+        c.stream_id = s.stream_id;
         c.bitrate_kbps = s.bitrate_kbps;
         c.throughput_kbps = s.throughput_kbps;
         c.rtt_ms = s.rtt_ms;
@@ -197,11 +199,6 @@ public:
         c.consumer_count = s.consumer_count;
         c.peers_json = s.peers_json ? s.peers_json->c_str() : nullptr;
         vt_.on_stats_sample(self_, &c);
-    }
-    void on_admin_action(const std::string& actor, const std::string& action,
-                         const std::string& detail) override {
-        if (vt_.on_admin_action)
-            vt_.on_admin_action(self_, actor.c_str(), action.c_str(), detail.c_str());
     }
 
 private:
@@ -292,10 +289,11 @@ public:
         if (self_ && vt_.destroy) vt_.destroy(self_);
     }
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, const std::string& remote_addr) override {
+               const std::string& ingest_key, std::int64_t stream_id, std::int64_t player_key_id,
+               const std::string& remote_addr) override {
         if (!vt_.admit) return true;
-        return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(),
-                         remote_addr.c_str()) == 0;
+        return vt_.admit(self_, direction.c_str(), key.c_str(), ingest_key.c_str(), stream_id,
+                         player_key_id, remote_addr.c_str()) == 0;
     }
 
 private:
@@ -386,6 +384,17 @@ struct HostApiTrampolines {
         return self().registry_.kick_stream(ingest_key) ? 1 : 0;
     }
 
+    static int kick_player_key(std::int64_t stream_id, std::int64_t player_key_id) {
+        return self().registry_.kick_player_key(stream_id, player_key_id);
+    }
+
+    static RelayConsumer* stream_tap_open(std::int64_t stream_id) {
+        auto stream = self().registry_.find_published(stream_id);
+        if (!stream) return nullptr;
+        auto* c = new ConsumerWrapper{stream->open_tap(), {}, 0};
+        return reinterpret_cast<RelayConsumer*>(c);
+    }
+
     static int advertise_endpoint(const RelayEndpoint* e) {
         if (!e || !self().callbacks_.on_advertise_endpoint) return -1;
         auto logger = log::for_component("plugin");
@@ -459,6 +468,7 @@ struct HostApiTrampolines {
         if (in->rtt_ms >= 0.0) s.rtt_ms = in->rtt_ms;
         if (in->latency_ms >= 0) s.latency_ms = in->latency_ms;
         if (in->quality >= 0.0) s.quality = in->quality;
+        if (in->delivered >= 0.0) s.delivered = in->delivered;
         if (in->jitter_ms >= 0.0) s.jitter_ms = in->jitter_ms;
         if (in->peers) {
             s.peers.reserve(in->peer_count);
@@ -533,30 +543,17 @@ struct HostApiTrampolines {
 
     static RelaySettings* settings_open() {
         auto& b = self();
-        auto logger = log::for_component("plugin");
         if (t_initializing_plugin.empty()) {
-            logger->error("settings_open: only valid during plugin init()");
+            log::for_component("plugin")->error("settings_open: only valid during plugin init()");
             return nullptr;
         }
         if (!b.callbacks_.on_settings_load || !b.callbacks_.on_settings_store) return nullptr;
-        std::lock_guard lock(b.settings_mutex_);
-        if (auto it = b.settings_by_plugin_.find(t_initializing_plugin);
-            it != b.settings_by_plugin_.end())
-            return reinterpret_cast<RelaySettings*>(it->second);
-        static std::random_device rd;
-        std::uintptr_t token = 0;
-        do {
-            token = (static_cast<std::uintptr_t>(rd()) << 32) ^ rd();
-        } while (token == 0 || b.settings_issued_.count(token) != 0);
-        b.settings_issued_.insert(token);
-        b.settings_handles_.emplace(token, t_initializing_plugin);
-        b.settings_by_plugin_.emplace(t_initializing_plugin, token);
-        return reinterpret_cast<RelaySettings*>(token);
+        return reinterpret_cast<RelaySettings*>(b.settings_handles_.issue(t_initializing_plugin));
     }
 
     static const char* settings_load(RelaySettings* handle) {
         auto& b = self();
-        const auto owner = b.settings_owner(handle);
+        const auto owner = b.settings_handles_.owner(handle);
         if (!owner) return nullptr;
         auto doc = b.callbacks_.on_settings_load(*owner);
         if (!doc) return nullptr;
@@ -567,7 +564,7 @@ struct HostApiTrampolines {
 
     static int settings_store(RelaySettings* handle, const char* json) {
         auto& b = self();
-        const auto owner = b.settings_owner(handle);
+        const auto owner = b.settings_handles_.owner(handle);
         if (!owner) return -1;
         auto logger = log::for_component("plugin");
         if (!json) return b.callbacks_.on_settings_store(*owner, std::nullopt) ? 0 : -1;
@@ -583,6 +580,68 @@ struct HostApiTrampolines {
             return -1;
         }
         return b.callbacks_.on_settings_store(*owner, parsed.dump()) ? 0 : -1;
+    }
+
+    // ---- plugin events ------------------------------------------------------
+    // Same binding as the settings: the handle names the plugin, the host
+    // prefixes its namespace (plugin/settings_store.hpp emit_plugin_event).
+
+    static RelayEventSource* events_open() {
+        auto& b = self();
+        if (t_initializing_plugin.empty()) {
+            log::for_component("plugin")->error("events_open: only valid during plugin init()");
+            return nullptr;
+        }
+        if (!b.callbacks_.on_emit_event) return nullptr;
+        return reinterpret_cast<RelayEventSource*>(b.event_sources_.issue(t_initializing_plugin));
+    }
+
+    // 1..64 of [a-z0-9_] in dot-separated, non-empty parts.
+    static bool valid_event_type(const char* type) {
+        if (!type) return false;
+        const std::string_view t(type);
+        if (t.empty() || t.size() > 64 || t.front() == '.' || t.back() == '.') return false;
+        char previous = 0;
+        for (const char c : t) {
+            const bool word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!word && c != '.') return false;
+            if (c == '.' && previous == '.') return false;
+            previous = c;
+        }
+        return true;
+    }
+
+    static int emit_event(RelayEventSource* source, const char* type, int64_t stream_id,
+                          const char* data_json) {
+        auto& b = self();
+        const auto owner = b.event_sources_.owner(source);
+        if (!owner) return -1;
+        auto logger = log::for_component("plugin");
+        if (!valid_event_type(type)) {
+            logger->error("emit_event {}: malformed type", *owner);
+            return -1;
+        }
+        if (stream_id < 0) {
+            logger->error("emit_event {}: negative stream id", *owner);
+            return -1;
+        }
+        std::string data = "{}";
+        if (data_json) {
+            const std::size_t len = std::strlen(data_json);
+            if (len > HostApiBridge::kMaxEventDataBytes) {
+                logger->error("emit_event {}: data of {} bytes exceeds {}", *owner, len,
+                              HostApiBridge::kMaxEventDataBytes);
+                return -1;
+            }
+            const auto parsed = nlohmann::json::parse(data_json, data_json + len, nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_object()) {
+                logger->error("emit_event {}: data is not a JSON object", *owner);
+                return -1;
+            }
+            data = parsed.dump();
+        }
+        b.callbacks_.on_emit_event(*owner, type, stream_id, data);
+        return 0;
     }
 };
 
@@ -616,28 +675,51 @@ HostApiBridge::HostApiBridge(core::StreamRegistry& registry,
     api_.settings_store = &HostApiTrampolines::settings_store;
     api_.authorize_ingest_from = &HostApiTrampolines::authorize_ingest_from;
     api_.authorize_egress_from = &HostApiTrampolines::authorize_egress_from;
+    api_.events_open = &HostApiTrampolines::events_open;
+    api_.emit_event = &HostApiTrampolines::emit_event;
+    api_.kick_player_key = &HostApiTrampolines::kick_player_key;
+    api_.stream_tap_open = &HostApiTrampolines::stream_tap_open;
 }
 
 HostApiBridge::~HostApiBridge() {
     if (instance_ == this) instance_ = nullptr;
 }
 
-std::optional<std::string> HostApiBridge::settings_owner(RelaySettings* handle) {
-    std::lock_guard lock(settings_mutex_);
-    auto it = settings_handles_.find(reinterpret_cast<std::uintptr_t>(handle));
-    if (it == settings_handles_.end()) {
-        log::for_component("plugin")->error("settings: rejected an unknown or revoked handle");
+std::uintptr_t HostApiBridge::PluginHandles::issue(const std::string& plugin_id) {
+    std::lock_guard lock(mutex_);
+    if (auto it = by_plugin_.find(plugin_id); it != by_plugin_.end()) return it->second;
+    static std::random_device rd;
+    std::uintptr_t token = 0;
+    do {
+        token = (static_cast<std::uintptr_t>(rd()) << 32) ^ rd();
+    } while (token == 0 || issued_.count(token) != 0);
+    issued_.insert(token);
+    by_token_.emplace(token, plugin_id);
+    by_plugin_.emplace(plugin_id, token);
+    return token;
+}
+
+std::optional<std::string> HostApiBridge::PluginHandles::owner(const void* handle) {
+    std::lock_guard lock(mutex_);
+    auto it = by_token_.find(reinterpret_cast<std::uintptr_t>(handle));
+    if (it == by_token_.end()) {
+        log::for_component("plugin")->error("{}: rejected an unknown or revoked handle", what_);
         return std::nullopt;
     }
     return it->second;
 }
 
-void HostApiBridge::revoke_settings(const std::string& plugin_id) {
-    std::lock_guard lock(settings_mutex_);
-    auto it = settings_by_plugin_.find(plugin_id);
-    if (it == settings_by_plugin_.end()) return;
-    settings_handles_.erase(it->second); // the token stays in settings_issued_
-    settings_by_plugin_.erase(it);
+void HostApiBridge::PluginHandles::revoke(const std::string& plugin_id) {
+    std::lock_guard lock(mutex_);
+    auto it = by_plugin_.find(plugin_id);
+    if (it == by_plugin_.end()) return;
+    by_token_.erase(it->second); // the token stays in issued_
+    by_plugin_.erase(it);
+}
+
+void HostApiBridge::revoke_plugin(const std::string& plugin_id) {
+    settings_handles_.revoke(plugin_id);
+    event_sources_.revoke(plugin_id);
 }
 
 } // namespace relay::plugin

@@ -66,9 +66,10 @@ RUN d=/licenses \
 FROM alpine:3.22 AS runtime
 # Shared libs the baked plugins dlopen: FFmpeg (RTMP egress) and libcurl
 # (webhooks). Plugins that need other native libraries static-link them, so
-# nothing here comes from the edge/community repos.
+# nothing here comes from the edge/community repos. tzdata: plugins read
+# /usr/share/zoneinfo for time windows in a named zone (feature-availability).
 RUN apk add --no-cache libsodium sqlite-libs libssl3 libcrypto3 libstdc++ ca-certificates \
-      libcurl ffmpeg-libavformat ffmpeg-libavcodec ffmpeg-libavutil \
+      libcurl ffmpeg-libavformat ffmpeg-libavcodec ffmpeg-libavutil tzdata \
  && mkdir -p /var/lib/relay /etc/relay /usr/lib/relay/plugins
 
 # musl's default loader path includes /usr/local/lib — no ldconfig needed.

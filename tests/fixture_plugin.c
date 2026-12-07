@@ -9,14 +9,14 @@ static int g_started;
 
 static void* obs_create(void) { return &g_self; }
 static void obs_destroy(void* self) { (void)self; }
-static void obs_started(void* self, const char* key) {
+static void obs_event(void* self, const RelayEvent* event) {
     (void)self;
-    (void)key;
+    (void)event;
     ++g_started;
 }
 
 static const RelayObserverVtable k_observer = {
-    obs_create, obs_destroy, obs_started, 0, 0, 0,
+    obs_create, obs_destroy, obs_event, 0,
 };
 
 static int fixture_init(const RelayHostApi* host) {

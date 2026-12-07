@@ -15,6 +15,10 @@ struct StreamMappingRow {
     std::string name;
     std::string created_at; // ISO-8601 UTC
     std::vector<std::string> egress_keys;
+    // The id of each player key, in step with egress_keys (load_mappings fills
+    // them). An id stays with its key while the key stays and is never handed
+    // out again.
+    std::vector<std::int64_t> egress_key_ids;
 };
 
 struct ApiKeyRow {
@@ -33,8 +37,13 @@ public:
     // --- stream mappings ---
     virtual std::vector<StreamMappingRow> load_mappings() = 0;
     // Insert; returns false when the ingest key or an egress key already exists.
-    virtual bool insert_mapping(const StreamMappingRow& row, std::int64_t* id_out) = 0;
-    virtual bool update_mapping(const StreamMappingRow& row) = 0; // by ingest_key
+    // `key_ids_out` gets the id of each egress key, in its order.
+    virtual bool insert_mapping(const StreamMappingRow& row, std::int64_t* id_out,
+                                std::vector<std::int64_t>* key_ids_out = nullptr) = 0;
+    // By ingest_key. The egress keys become row.egress_keys: a key that stays
+    // keeps its id, a new key gets a new one. `key_ids_out` as for insert.
+    virtual bool update_mapping(const StreamMappingRow& row,
+                                std::vector<std::int64_t>* key_ids_out = nullptr) = 0;
     virtual bool delete_mapping(const std::string& ingest_key) = 0;
 
     // --- API keys ---

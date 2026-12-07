@@ -14,19 +14,20 @@
 // depends on the order in which routes were registered, and neither side can
 // shadow the other.
 //
-// Why a namespace: stream keys may contain '/' (legacy keys look like
-// "publish/live/<id>"), so the built-in /api/v1/streams/<key> routes capture
-// greedily. A plugin sub-resource below a key (/api/v1/streams/<key>/kick) is
-// indistinguishable from a key that happens to end in "/kick": the built-in
-// route swallowed it, and giving plugin routes precedence instead made such
-// keys unreachable.
+// Why a namespace: the built-in /api/v1/streams/<id> routes capture greedily,
+// so nothing can be routed below them, and a plugin route next to a built-in
+// one could shadow it or be shadowed. (Before streams had ids, the key was in
+// these paths, and a key may contain '/'.)
 //
 // Pattern syntax (relative, starts with '/'):
-//   literal    [A-Za-z0-9._~-]+
-//   :name      exactly one path segment
-//   :name+     the rest of the path, '/' included; last segment only
-// A stream key is therefore always the TAIL of a plugin route
-// ("/streams/:ingest_key+"), never followed by a literal.
+//   literal     [A-Za-z0-9._~-]+
+//   :name       exactly one path segment
+//   :name+      the rest of the path, '/' included; last segment only
+//   :stream_id  a stream, by its id ("/streams/:stream_id/…")
+// A stream is addressed by its id, never by its key: keys are credentials and
+// stay out of paths and logs. The host resolves :stream_id and hands the
+// plugin both "stream_id" and "ingest_key"; an unknown id answers 404 without
+// calling the plugin. A pattern cannot capture "ingest_key" itself.
 #pragma once
 
 #include "core/observer.hpp"
@@ -34,6 +35,8 @@
 #include <httplib.h>
 
 #include <memory>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -45,7 +48,11 @@ namespace relay::api {
 struct CompiledPluginRoute {
     std::string regex;               // matches the path below the plugin id
     std::vector<std::string> params; // capture names, in capture order
+    bool stream = false;             // has :stream_id, which the host resolves
 };
+
+// The ingest key of the stream with this id, or nullopt for an unknown id.
+using StreamResolver = std::function<std::optional<std::string>(std::int64_t)>;
 
 // Validates a plugin-relative pattern and turns it into a regex. Returns
 // nullopt and fills *error (when given) for anything outside the syntax above,
@@ -68,6 +75,9 @@ std::string plugin_route_path(const std::string& plugin_id, const std::string& p
 // own route table, which is not safe to modify while it is serving.
 class PluginRouter {
 public:
+    // Without a resolver every :stream_id is unknown (404).
+    explicit PluginRouter(StreamResolver streams = {}) : streams_(std::move(streams)) {}
+
     void mount(httplib::Server& server);
 
     // Adds a route for `plugin_id`; registering the same method + pattern again
@@ -89,11 +99,13 @@ private:
         std::string pattern;
         std::regex regex;
         std::vector<std::string> params;
+        bool stream = false;
         core::ApiRouteHandler handler;
     };
 
     void dispatch(const httplib::Request& req, httplib::Response& res);
 
+    StreamResolver streams_;
     std::mutex mutex_;
     std::vector<std::shared_ptr<const Route>> routes_;
 };

@@ -23,6 +23,7 @@ std::string StatsController::stats_json(const core::PublisherStats& s) {
     // same rule as `rtt` below and as the absent "publisher" key.
     if (s.latency_ms) publisher["latency"] = *s.latency_ms;
     if (s.quality) publisher["quality"] = *s.quality;
+    if (s.delivered) publisher["delivered"] = *s.delivered;
     if (s.jitter_ms) publisher["jitter"] = *s.jitter_ms;
     if (s.peers.empty()) {
         // Single connection: connection-level rtt.

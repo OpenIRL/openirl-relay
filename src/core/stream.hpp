@@ -18,11 +18,13 @@ namespace relay::core {
 
 class Stream;
 
-// One egress consumer's read cursor + lag accounting.
+// One egress consumer's read cursor + lag accounting. A tap reads the same
+// way but is no player: it is not counted, cannot be revoked by key and does
+// not keep the stream active.
 class Consumer {
 public:
     Consumer(std::shared_ptr<Stream> stream, std::uint64_t start_offset,
-             std::string egress_key);
+             std::string egress_key, bool tap = false);
     ~Consumer();
 
     Consumer(const Consumer&) = delete;
@@ -39,20 +41,24 @@ public:
     // Key withdrawn while connected: next() yields nothing and ended() is true.
     void revoke() { revoked_.store(true, std::memory_order_release); }
     bool revoked() const { return revoked_.load(std::memory_order_acquire); }
+    bool tap() const { return tap_; }
 
 private:
     std::shared_ptr<Stream> stream_;
     std::uint64_t cursor_;
     const std::string egress_key_;
+    const bool tap_;
     std::atomic<bool> revoked_{false};
     std::atomic<std::uint64_t> lag_events_{0};
 };
 
 class Stream : public std::enable_shared_from_this<Stream> {
 public:
-    Stream(std::string ingest_key, int ring_capacity_ms);
+    // stream_id: the local stream id, 0 when a remote authorizer owns it.
+    Stream(std::string ingest_key, int ring_capacity_ms, std::int64_t stream_id = 0);
 
     const std::string& ingest_key() const { return ingest_key_; }
+    std::int64_t stream_id() const { return stream_id_; }
 
     // --- producer side (one publisher) ---
     // Returns false if a producer is already attached (one publisher per
@@ -66,6 +72,9 @@ public:
 
     // --- consumer side ---
     std::unique_ptr<Consumer> open_consumer(std::string egress_key = "");
+    // A reader for a plugin (quality analysis): from the newest data like a
+    // player, but not counted as one (consumer_count, stats).
+    std::unique_ptr<Consumer> open_tap();
     int consumer_count() const { return consumer_count_.load(std::memory_order_relaxed); }
 
     // Revoke live consumers holding this egress key. Returns the number hit.
@@ -88,6 +97,7 @@ private:
     friend class Consumer;
 
     const std::string ingest_key_;
+    const std::int64_t stream_id_;
     media::RingBuffer ring_;
 
     std::atomic<bool> producer_attached_{false};

@@ -115,6 +115,38 @@ TEST(HostApiStreamHandles, NullHandlesAreHarmless) {
     api->stream_release(nullptr);
 }
 
+TEST(HostApiPublisherStats, IngestPluginReportsLinkQualityAndDeliveredShare) {
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    plugin::HostApiBridge bridge(registry, {}, {});
+    const RelayHostApi* api = bridge.api();
+    RelayStream* producer = nullptr;
+    ASSERT_EQ(api->authorize_ingest("live_a", "test://peer", &producer), 0);
+
+    RelayPublisherStats in{};
+    in.rtt_ms = 20.0;
+    in.latency_ms = -1;
+    in.jitter_ms = -1.0;
+    in.quality = 92.5;
+    in.delivered = 99.8;
+    api->stream_update_stats(producer, &in);
+
+    const auto stats = registry.find_live("live_a")->publisher_stats();
+    ASSERT_TRUE(stats);
+    EXPECT_EQ(stats->quality, 92.5);
+    EXPECT_EQ(stats->delivered, 99.8);
+
+    // A transport that measures neither leaves both out instead of reporting 0.
+    in.quality = -1.0;
+    in.delivered = -1.0;
+    api->stream_update_stats(producer, &in);
+    const auto omitted = registry.find_live("live_a")->publisher_stats();
+    ASSERT_TRUE(omitted);
+    EXPECT_FALSE(omitted->quality);
+    EXPECT_FALSE(omitted->delivered);
+
+    api->stream_release(producer);
+}
+
 TEST(HostApiVtableWrappers, IngestAdapterWithoutDestroyIsReleasedSafely) {
     RelayIngestVtable vt{};
     vt.create = [] { return static_cast<void*>(&g_dummy_self); };

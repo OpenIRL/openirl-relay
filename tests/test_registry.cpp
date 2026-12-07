@@ -31,6 +31,22 @@ core::StreamRegistry::Options fast_opts() {
 
 // ---- IdRegistry -------------------------------------------------------------
 
+TEST(IdRegistry, PlayerKeysKeepTheirIdsAndTheOrderTheyWereAdded) {
+    auto ids = make_ids();
+    const auto before = *ids->get("live_a");
+    ASSERT_EQ(before.egress_key_ids.size(), 2u);
+
+    ids::IdRegistry::UpdateSpec spec;
+    spec.egress_keys = std::vector<std::string>{"play_new", "play_b"};
+    const auto result = ids->update("live_a", spec);
+    ASSERT_EQ(result.error, ids::IdRegistry::CreateResult::Error::kNone);
+    EXPECT_EQ(result.mapping.egress_keys, (std::vector<std::string>{"play_b", "play_new"}));
+    ASSERT_EQ(result.mapping.egress_key_ids.size(), 2u);
+    EXPECT_EQ(result.mapping.egress_key_ids[0], before.egress_key_ids[1]);
+    EXPECT_GT(result.mapping.egress_key_ids[1], before.egress_key_ids[1]);
+    EXPECT_EQ(ids->get("live_a")->egress_key_ids, result.mapping.egress_key_ids);
+}
+
 TEST(IdRegistry, FailClosedOnUnknownKeys) {
     auto ids = make_ids();
     EXPECT_FALSE(ids->authorize_ingest("live_nope").allowed);
@@ -88,6 +104,40 @@ TEST(IdRegistry, RemoveDropsEgressKeys) {
 }
 
 // ---- StreamRegistry ----------------------------------------------------------
+
+TEST(IdRegistry, MappingsCarryTheirStorageId) {
+    auto storage = std::make_shared<test::FakeStorage>();
+    std::int64_t first_id = 0;
+    {
+        ids::IdRegistry ids(storage);
+        const auto first = ids.create("A", "live_a", {"play_a"});
+        const auto second = ids.create("B", "live_b", {"play_b"});
+        ASSERT_GT(first.mapping.id, 0);
+        EXPECT_GT(second.mapping.id, first.mapping.id);
+        EXPECT_EQ(ids.get("live_a")->id, first.mapping.id);
+        first_id = first.mapping.id;
+    }
+    ids::IdRegistry reloaded(storage); // ids survive a restart
+    EXPECT_EQ(reloaded.get("live_a")->id, first_id);
+}
+
+TEST(IdRegistry, FindsAMappingById) {
+    ids::IdRegistry ids(std::make_shared<test::FakeStorage>());
+    const auto created = ids.create("A", "publish/live/a", {"play_a"});
+
+    const auto found = ids.get_by_id(created.mapping.id);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(found->ingest_key, "publish/live/a");
+
+    const auto renamed = ids.update(created.mapping.ingest_key, {.name = "B", .egress_keys = std::nullopt});
+    EXPECT_EQ(renamed.mapping.id, created.mapping.id);
+    EXPECT_EQ(ids.get_by_id(created.mapping.id)->name, "B");
+
+    ASSERT_TRUE(ids.remove("publish/live/a"));
+    EXPECT_FALSE(ids.get_by_id(created.mapping.id));
+    EXPECT_FALSE(ids.get_by_id(0));
+    EXPECT_FALSE(ids.get_by_id(-1));
+}
 
 TEST(StreamRegistry, IngestUnknownKeyRejected) {
     core::StreamRegistry reg(fast_opts(), make_ids());
@@ -196,7 +246,7 @@ TEST(StreamRegistry, TeardownAfterGrace) {
 namespace {
 
 struct DenyAll : core::AdmissionFilter {
-    bool admit(const std::string&, const std::string&, const std::string&,
+    bool admit(const std::string&, const std::string&, const std::string&, std::int64_t, std::int64_t,
                const std::string&) override {
         return false;
     }

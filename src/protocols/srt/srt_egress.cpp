@@ -61,27 +61,27 @@ void SrtEgressAdapter::stop() {
 }
 
 int SrtEgressAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversion*/,
-                                      const sockaddr* /*peeraddr*/, const char* streamid) {
+                                      const sockaddr* peeraddr, const char* streamid) {
+    // As for publishers: every attempt reaches the admission filters, and a
+    // stream that is not live is refused here (503), re-checked after accept
+    // for a publisher leaving in between.
     auto* self = static_cast<SrtEgressAdapter*>(opaque);
+    const std::string ip = ip_of(peeraddr);
     const auto normalized = core::normalize_streamid(streamid ? streamid : "");
     if (!normalized || normalized->mode == core::StreamIdMode::kPublish) {
+        self->registry_.refused("egress", "malformed", 0, "", ip);
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 400);
         return -1;
     }
-    const auto auth = self->registry_.authorizer()->authorize_egress(normalized->key);
-    if (!auth.allowed) {
+    switch (self->registry_.screen_egress(normalized->key, ip)) {
+    case core::StreamRegistry::Screen::kAdmitted: return 0;
+    case core::StreamRegistry::Screen::kNotLive:
+        srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 503);
+        return -1;
+    default:
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 403);
         return -1;
     }
-    // Not live: refused in the handshake (503) so the player sees it at once
-    // instead of a connection that dies at its idle timeout. Re-checked after
-    // accept for a publisher leaving in between.
-    if (const auto live = self->registry_.find_live(auth.ingest_key);
-        !live || !live->has_producer()) {
-        srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 503);
-        return -1;
-    }
-    return 0;
 }
 
 void SrtEgressAdapter::accept_loop() {
@@ -109,7 +109,7 @@ void SrtEgressAdapter::accept_loop() {
             continue;
         }
 
-        auto acquired = registry_.acquire_egress(normalized->key, peer_ip(sock));
+        auto acquired = registry_.acquire_egress(normalized->key, peer_ip(sock), /*admitted=*/true);
         if (!acquired.stream) {
             // Players retrying an offline stream or a revoked key are expected
             // — keep that off the default log level.

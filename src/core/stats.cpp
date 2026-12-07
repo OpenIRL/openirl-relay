@@ -19,4 +19,10 @@ nlohmann::json peers_to_json(const std::vector<PeerStats>& peers) {
     return out;
 }
 
+double delivered_pct(std::uint64_t received, std::uint64_t dropped) {
+    const std::uint64_t due = received + dropped;
+    if (due == 0) return 100.0;
+    return 100.0 * static_cast<double>(received) / static_cast<double>(due);
+}
+
 } // namespace relay::core

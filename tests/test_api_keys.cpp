@@ -25,7 +25,10 @@ TEST(ApiKeys, CreateVerifyRemove) {
     EXPECT_EQ(created.name, "remix-ui");
     EXPECT_EQ(created.plaintext.rfind("rk_", 0), 0u);
 
-    EXPECT_TRUE(store.verify(created.plaintext));
+    const auto who = store.verify(created.plaintext);
+    ASSERT_TRUE(who);
+    EXPECT_EQ(who->id, created.id);
+    EXPECT_EQ(who->name, "remix-ui");
     EXPECT_FALSE(store.verify("rk_wrong"));
     EXPECT_FALSE(store.verify(""));
 

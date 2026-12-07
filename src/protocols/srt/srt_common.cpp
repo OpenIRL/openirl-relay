@@ -118,25 +118,33 @@ int socket_peer_latency_ms(SRTSOCKET sock) {
 }
 
 namespace {
-// Peer IP text and port; {"", 0} when the socket has no peer.
-std::pair<std::string, std::uint16_t> peer_endpoint(SRTSOCKET sock) {
-    sockaddr_storage ss{};
-    int len = sizeof(ss);
-    if (srt_getpeername(sock, reinterpret_cast<sockaddr*>(&ss), &len) == SRT_ERROR) return {};
+// IP text and port of an address; {"", 0} for nullptr or another family.
+std::pair<std::string, std::uint16_t> endpoint_of(const sockaddr* addr) {
+    if (addr == nullptr) return {};
     char host[INET6_ADDRSTRLEN] = {0};
     std::uint16_t port = 0;
-    if (ss.ss_family == AF_INET) {
-        const auto* a = reinterpret_cast<const sockaddr_in*>(&ss);
+    if (addr->sa_family == AF_INET) {
+        const auto* a = reinterpret_cast<const sockaddr_in*>(addr);
         inet_ntop(AF_INET, &a->sin_addr, host, sizeof(host));
         port = ntohs(a->sin_port);
-    } else if (ss.ss_family == AF_INET6) {
-        const auto* a = reinterpret_cast<const sockaddr_in6*>(&ss);
+    } else if (addr->sa_family == AF_INET6) {
+        const auto* a = reinterpret_cast<const sockaddr_in6*>(addr);
         inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof(host));
         port = ntohs(a->sin6_port);
     }
     return {host, port};
 }
+
+// Peer IP text and port; {"", 0} when the socket has no peer.
+std::pair<std::string, std::uint16_t> peer_endpoint(SRTSOCKET sock) {
+    sockaddr_storage ss{};
+    int len = sizeof(ss);
+    if (srt_getpeername(sock, reinterpret_cast<sockaddr*>(&ss), &len) == SRT_ERROR) return {};
+    return endpoint_of(reinterpret_cast<const sockaddr*>(&ss));
+}
 } // namespace
+
+std::string ip_of(const sockaddr* addr) { return endpoint_of(addr).first; }
 
 std::string peer_address(SRTSOCKET sock) {
     const auto [host, port] = peer_endpoint(sock);

@@ -1,18 +1,24 @@
 // Per-plugin settings (RelayHostApi::settings_open/load/store): every plugin
 // reaches its own document only. The plugin id comes from the init() scope,
 // never from the plugin, and a handle that was not issued to a loaded plugin
-// is rejected.
+// is rejected. A change reaches every plugin as an event that names the
+// plugin, never the document.
+#include "core/actor.hpp"
+#include "core/observer.hpp"
 #include "core/stream_registry.hpp"
 #include "ids/id_registry.hpp"
 #include "plugin/host_api.hpp"
+#include "plugin/settings_store.hpp"
 
 #include "test_support.hpp"
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace relay;
 
@@ -21,8 +27,15 @@ namespace {
 constexpr const char* kPluginA = "openirl.feature.access_control";
 constexpr const char* kPluginB = "openirl.feature.webhooks";
 
+struct EventRecorder : core::StreamObserver {
+    std::vector<core::Event> events;
+    void on_event(const core::Event& e) override { events.push_back(e); }
+};
+
 struct SettingsFixture : ::testing::Test {
     std::shared_ptr<test::FakeStorage> storage = std::make_shared<test::FakeStorage>();
+    core::ObserverHub observers;
+    std::shared_ptr<EventRecorder> recorder = std::make_shared<EventRecorder>();
     core::StreamRegistry registry{core::StreamRegistry::Options{},
                                   std::make_shared<ids::IdRegistry>(storage)};
     std::unique_ptr<plugin::HostApiBridge> bridge;
@@ -33,10 +46,12 @@ struct SettingsFixture : ::testing::Test {
         cb.on_settings_load = [this](const std::string& id) {
             return storage->load_plugin_settings(id);
         };
+        // The engine's own path: store, then announce.
         cb.on_settings_store = [this](const std::string& id,
                                       const std::optional<std::string>& doc) {
-            return storage->store_plugin_settings(id, doc, "2026-12-06T00:00:00Z");
+            return plugin::store_settings(*storage, observers, id, doc, "2026-12-06T00:00:00Z");
         };
+        observers.add(recorder);
         bridge = std::make_unique<plugin::HostApiBridge>(registry,
                                                          std::map<std::string, std::string>{},
                                                          std::move(cb));
@@ -123,7 +138,7 @@ TEST_F(SettingsFixture, UnloadRevokesTheHandleButKeepsTheDocument) {
     RelaySettings* old_handle = open_as(kPluginA);
     ASSERT_EQ(api->settings_store(old_handle, R"({"v":1})"), 0);
 
-    bridge->revoke_settings(kPluginA);
+    bridge->revoke_plugin(kPluginA);
     EXPECT_EQ(api->settings_load(old_handle), nullptr);
     EXPECT_NE(api->settings_store(old_handle, R"({"v":2})"), 0);
 
@@ -158,4 +173,36 @@ TEST_F(SettingsFixture, StorageFailureIsReported) {
     storage->fail_writes = true;
     EXPECT_NE(api->settings_store(a, R"({"v":1})"), 0);
     EXPECT_EQ(api->settings_load(a), nullptr);
+}
+
+// Any plugin may learn that another plugin's settings changed; none learns what
+// they now say. The event names the plugin and nothing else.
+TEST_F(SettingsFixture, ChangesAreEventsThatNameOnlyThePlugin) {
+    RelaySettings* a = open_as(kPluginA);
+    {
+        core::ActorScope request("console (#2)"); // the API key the plugin route serves
+        ASSERT_EQ(api->settings_store(a, R"({"token":"s3cr3t"})"), 0);
+        ASSERT_EQ(api->settings_store(a, nullptr), 0);
+    }
+
+    ASSERT_EQ(recorder->events.size(), 2u);
+    EXPECT_EQ(recorder->events[0].type, "plugin.settings.updated");
+    EXPECT_EQ(recorder->events[1].type, "plugin.settings.deleted");
+    for (const auto& e : recorder->events) {
+        EXPECT_EQ(e.actor, "console (#2)");
+        EXPECT_EQ(e.stream_id, 0);
+        EXPECT_EQ(e.ingest_key, "");
+        EXPECT_EQ(nlohmann::json::parse(e.data_json), (nlohmann::json{{"plugin", kPluginA}}));
+        EXPECT_EQ(e.data_json.find("s3cr3t"), std::string::npos);
+    }
+}
+
+TEST_F(SettingsFixture, ARefusedChangeIsNoEvent) {
+    RelaySettings* a = open_as(kPluginA);
+    storage->fail_writes = true;
+    EXPECT_NE(api->settings_store(a, R"({"v":1})"), 0);
+    storage->fail_writes = false;
+    EXPECT_NE(api->settings_store(reinterpret_cast<RelaySettings*>(std::uintptr_t{1}), R"({"v":1})"), 0);
+
+    EXPECT_TRUE(recorder->events.empty());
 }

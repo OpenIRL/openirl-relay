@@ -32,14 +32,20 @@ struct MgmtListener {
     std::string bearer = keys.create("test").plaintext;
     std::shared_ptr<relay::license::LicenseContext> license =
         std::make_shared<relay::license::LicenseContext>();
+    relay::core::ObserverHub observers;
     relay::api::AdminController admin{registry,
                                       *ids,
                                       keys,
                                       license,
                                       nullptr,
                                       [] { return relay::core::EndpointsInfo{}; },
-                                      std::chrono::steady_clock::now()};
-    relay::api::PluginRouter plugins;
+                                      std::chrono::steady_clock::now(),
+                                      &observers};
+    relay::api::PluginRouter plugins{[this](std::int64_t id) -> std::optional<std::string> {
+        const auto mapping = ids->get_by_id(id);
+        if (!mapping) return std::nullopt;
+        return mapping->ingest_key;
+    }};
     std::unique_ptr<relay::api::HttpServer> server;
 
     MgmtListener() {

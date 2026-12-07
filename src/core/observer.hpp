@@ -1,8 +1,9 @@
-// Feature-plugin extension points: passive observers of stream
-// lifecycle + stats, and management-API routes. The ObserverHub fans out to
-// every registered observer; registration comes from the plugin host, the
-// StreamRegistry drives lifecycle/stats, the admin controller drives audit
-// actions. All engine-internal (the C ABI mirror lives in relay_plugin_abi.h).
+// Feature-plugin extension points: passive observers of events + stats, and
+// management-API routes. The ObserverHub fans out to every registered
+// observer; registration comes from the plugin host, the StreamRegistry emits
+// stream.online/offline and the stats, the admin controller and the engine
+// emit the management events. All engine-internal (the C ABI mirror lives in
+// relay_plugin_abi.h, which also lists the event types).
 #pragma once
 
 #include <cstdint>
@@ -18,6 +19,7 @@ namespace relay::core {
 // One periodic sample for a live stream (mirrors the C RelayStatsSample).
 struct StatsSample {
     std::string ingest_key;
+    std::int64_t stream_id = 0; // 0 when a remote authorizer owns the streams
     std::uint32_t bitrate_kbps = 0;
     std::uint32_t throughput_kbps = 0;
     double rtt_ms = -1.0; // <0 when bonded (per-peer detail in peers_json)
@@ -28,17 +30,23 @@ struct StatsSample {
     std::optional<std::string> peers_json;
 };
 
-// Passive observer of stream lifecycle + stats + admin actions. Default no-ops
-// so a plugin overrides only what it needs.
+// Something that happened (mirrors the C RelayEvent; the types are listed
+// there). data_json never holds a key.
+struct Event {
+    std::string type;
+    std::string actor;           // "api", or "" for the Relay itself
+    std::int64_t stream_id = 0;  // 0: no stream, or a remote authorizer's
+    std::string ingest_key;      // "" for none
+    std::string data_json = "{}";
+};
+
+// Passive observer of events + stats. Default no-ops so a plugin overrides
+// only what it needs.
 class StreamObserver {
 public:
     virtual ~StreamObserver() = default;
-    virtual void on_stream_started(const std::string& /*ingest_key*/) {}
-    virtual void on_stream_stopped(const std::string& /*ingest_key*/) {}
+    virtual void on_event(const Event& /*event*/) {}
     virtual void on_stats_sample(const StatsSample& /*sample*/) {}
-    virtual void on_admin_action(const std::string& /*actor*/,
-                                 const std::string& /*action*/,
-                                 const std::string& /*detail*/) {}
 };
 
 // --- management API routes ---------------------------------------------------
@@ -69,9 +77,13 @@ public:
     virtual ~AdmissionFilter() = default;
     // direction is "ingest" or "egress"; key is what the client presented;
     // ingest_key is the stream it resolves to ("" when the key is unknown);
-    // remote_addr is the peer IP without a port ("" when unknown).
+    // stream_id is that stream's id (0 when unknown, or when a remote
+    // authorizer owns the streams); player_key_id is the id of the player key
+    // a player presented (0 for a publisher or when unknown); remote_addr is
+    // the peer IP without a port ("" when unknown).
     virtual bool admit(const std::string& direction, const std::string& key,
-                       const std::string& ingest_key, const std::string& remote_addr) = 0;
+                       const std::string& ingest_key, std::int64_t stream_id,
+                       std::int64_t player_key_id, const std::string& remote_addr) = 0;
 };
 
 // Thread-safe fan-out to all registered observers. Held by the engine; passed
@@ -88,18 +100,11 @@ public:
         std::erase(observers_, observer);
     }
 
-    void stream_started(const std::string& ingest_key) {
-        for_each([&](StreamObserver& o) { o.on_stream_started(ingest_key); });
-    }
-    void stream_stopped(const std::string& ingest_key) {
-        for_each([&](StreamObserver& o) { o.on_stream_stopped(ingest_key); });
+    void emit(const Event& event) {
+        for_each([&](StreamObserver& o) { o.on_event(event); });
     }
     void stats_sample(const StatsSample& sample) {
         for_each([&](StreamObserver& o) { o.on_stats_sample(sample); });
-    }
-    void admin_action(const std::string& actor, const std::string& action,
-                      const std::string& detail) {
-        for_each([&](StreamObserver& o) { o.on_admin_action(actor, action, detail); });
     }
 
     bool empty() const {

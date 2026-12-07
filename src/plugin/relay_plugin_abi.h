@@ -30,6 +30,7 @@ typedef struct RelayStream RelayStream;
 typedef struct RelayConsumer RelayConsumer;
 /* A plugin's own settings document (RelayHostApi::settings_open). */
 typedef struct RelaySettings RelaySettings;
+typedef struct RelayEventSource RelayEventSource;
 
 /* Typed denials (mirror of core::DenyReason). */
 #define RELAY_DENY_NOT_FOUND      1
@@ -89,6 +90,7 @@ typedef struct RelayAuthorizerVtable {
  * Strings valid only for the call. */
 typedef struct RelayStatsSample {
     const char* ingest_key;
+    int64_t stream_id;        /* 0 when a remote authorizer owns the streams */
     uint32_t bitrate_kbps;    /* usable payload (group total when bonded) */
     uint32_t throughput_kbps; /* incl. retransmits */
     double rtt_ms;            /* <0 when bonded (per-peer in peers_json) */
@@ -98,22 +100,77 @@ typedef struct RelayStatsSample {
     const char* peers_json;   /* JSON array or NULL */
 } RelayStatsSample;
 
-/* Passive lifecycle/stats observer (feature-audit-log, -metering, -webhooks,
- * -stats-history). Every callback may be NULL. The host owns the calling
+/* Something that happened in the Relay, handed to every observer in the order
+ * it happened. Strings valid only for the call.
+ *
+ *   type           data_json                      when
+ *   stream.created {"name"}                       a stream was created (API)
+ *   stream.updated {"name"}                       its name or keys changed (API)
+ *   stream.deleted {"name"}                       it was deleted (API); its id is
+ *                                                 never handed out again, so a
+ *                                                 plugin drops what it keeps for it
+ *   stream.online  {}                             a publisher attached
+ *   stream.offline {"reason":"disconnected"|"kicked"}
+ *                                                 the publisher left or was dropped
+ *   connection.accepted {"direction","remote_addr"}
+ *                                                 a publisher ("ingest") or player
+ *                                                 ("egress") got in; for a
+ *                                                 publisher before stream.online
+ *   connection.refused {"direction","reason","remote_addr"}
+ *                                                 an attempt was refused; reason:
+ *                                                 unknown_key, denied (an
+ *                                                 admission filter), busy,
+ *                                                 not_live, malformed, latency.
+ *                                                 stream_id 0 for an unknown key
+ *   apikey.created {"id","name"}                  a management API key was made
+ *   apikey.deleted {"id"}                         ... and revoked
+ *   plugin.settings.updated {"plugin"}            a plugin stored its settings
+ *   plugin.settings.deleted {"plugin"}            ... or deleted them
+ *   <plugin>.<type>         the plugin's own      a plugin said what it changed
+ *                                                 (emit_event), e.g.
+ *                                                 access_control.rule.created
+ *
+ * stream.updated also carries "changes": {"name":{"from","to"}} when it was
+ * renamed and {"egress_keys":{"added","removed"}} (counts) when its player
+ * keys changed; {} when nothing did.
+ *
+ * connection.refused reaches observers through a bounded queue on a thread of
+ * its own (a client can cause it at will): it may overtake or trail other
+ * events, and under a flood of attempts some are dropped. remote_addr is the
+ * client's IP alone, "" when the adapter supplied none.
+ *
+ * New types and new data fields may appear in later releases without an ABI
+ * change: ignore what you do not know. data_json never holds a key or another
+ * plugin's settings. */
+typedef struct RelayEvent {
+    const char* type;
+    /* Who caused it: the management API key whose request it came from, as
+     * "<key name> (#<key id>)" (a stream change, a kick, a plugin's change
+     * through its routes); "" for the Relay itself (a publisher connecting or
+     * leaving). Plain text for people to read. */
+    const char* actor;
+    /* The stream it concerns; 0 for none, or when a remote authorizer owns the
+     * streams (then only ingest_key names it). */
+    int64_t stream_id;
+    /* That stream's ingest key, "" for none. Use it to match stats samples;
+     * it is a credential, so never pass it on (webhook payloads, logs or pages
+     * others read): name the stream by its id. */
+    const char* ingest_key;
+    /* The type's own fields as a JSON object; "{}" when it has none. */
+    const char* data_json;
+} RelayEvent;
+
+/* Passive observer (feature-audit-log, -metering, -webhooks, -stats-history,
+ * -access-control). Every callback may be NULL. The host owns the calling
  * thread; keep callbacks prompt and never block on network I/O without a
  * timeout. */
 typedef struct RelayObserverVtable {
     void* (*create)(void);
     void (*destroy)(void* self);
-    /* Stream lifecycle keyed by the canonical ingest key. */
-    void (*on_stream_started)(void* self, const char* ingest_key);
-    void (*on_stream_stopped)(void* self, const char* ingest_key);
+    /* Every event (see RelayEvent), synchronously, in order. */
+    void (*on_event)(void* self, const RelayEvent* event);
     /* Periodic sample for every live stream (~1 s cadence). */
     void (*on_stats_sample)(void* self, const RelayStatsSample* sample);
-    /* Management-plane mutation for the audit trail: who did what
-     * (actor may be "", e.g. a key/mapping/config change or a kick). */
-    void (*on_admin_action)(void* self, const char* actor, const char* action,
-                            const char* detail);
 } RelayObserverVtable;
 
 /* One management-API request handed to a plugin route. Strings/buffers are
@@ -144,10 +201,17 @@ typedef struct RelayApiRouteVtable {
 
 /* Admission filter (feature-access-control): consulted at the adapter
  * admission point once the key is resolved and BEFORE a Stream is opened or a
- * player attached, so a denied origin never gets in. `direction` is "ingest"
+ * player attached, so a denied origin never gets in. Once per connection
+ * attempt, unknown keys included: SRT and SRTLA ask in the handshake, before
+ * the connection exists. `direction` is "ingest"
  * or "egress"; `key` is the key the client presented; `ingest_key` is the
  * stream it resolves to (the ingest key itself for a publisher, the mapped
- * stream for a player key; "" when the key is unknown); `remote_addr` is the
+ * stream for a player key; "" when the key is unknown); `stream_id` is that stream's id
+ * (the one /api/v1/streams/{id} and the :stream_id routes take), 0 when the
+ * key is unknown or a remote authorizer owns the streams; `player_key_id` is
+ * the id of the player key a player presented (as in the stream's
+ * "player_keys"), 0 for a publisher, an unknown key or a remote authorizer;
+ * `remote_addr` is the
  * peer IP alone, IPv4 dotted or IPv6 text without a port ("" if the adapter
  * did not supply one — see authorize_ingest_from / authorize_egress_from).
  * Return 0 to allow, non-zero to deny (fail closed). Filters run in
@@ -157,7 +221,7 @@ typedef struct RelayAdmissionVtable {
     void* (*create)(void);
     void (*destroy)(void* self);
     int (*admit)(void* self, const char* direction, const char* key, const char* ingest_key,
-                 const char* remote_addr);
+                 int64_t stream_id, int64_t player_key_id, const char* remote_addr);
 } RelayAdmissionVtable;
 
 /* ---- publisher stats (plugin -> host) -----------------------------------
@@ -185,10 +249,16 @@ typedef struct RelayPublisherStats {
     uint32_t throughput_kbps; /* incl. retransmits */
     uint64_t uptime_s;
     int64_t latency_ms;       /* <0 omits it (protocol negotiates none) */
-    double quality;           /* delivered share in %, <0 omits it */
+    double quality;           /* link quality in %: the share that arrived on the
+                                 first try, retransmissions not counted; <0 omits it */
     double jitter_ms;         /* connection-level; <0 omits it */
     const RelayPublisherPeerStats* peers; /* NULL unless bonded */
     size_t peer_count;
+    /* Delivered share in %: of the packets due in this interval, those that
+     * reached the player in time, retransmissions included (not lost or
+     * dropped as too late). <0 omits it. A plugin that measures neither must
+     * set this and `quality` to -1: a zeroed struct reports 0 %. */
+    double delivered;
 } RelayPublisherStats;
 
 /* ---- advertised endpoint (plugin -> host) -------------------------------
@@ -250,12 +320,15 @@ typedef struct RelayHostApi {
      * RELATIVE ("/entries", never "/api/v1/..."): a plugin can neither shadow
      * a built-in route nor be shadowed by one. Only valid during init().
      * `method` is GET, POST, PUT, PATCH or DELETE. Pattern segments:
-     *   literal   [A-Za-z0-9._~-]+
-     *   :name     exactly one path segment
-     *   :name+    the rest of the path, '/' included; last segment only
-     * Captures land in RelayApiRequest.params_json. A stream key may contain
-     * '/', so it is always the TAIL of a route ("/streams/:ingest_key+") and
-     * never followed by a literal. Non-zero when the route is rejected. */
+     *   literal     [A-Za-z0-9._~-]+
+     *   :name       exactly one path segment
+     *   :name+      the rest of the path, '/' included; last segment only
+     *   :stream_id  a stream by its id ("/streams/:stream_id")
+     * Captures land in RelayApiRequest.params_json. A stream is addressed by
+     * its id, never by its key (keys are credentials and stay out of paths):
+     * the host resolves :stream_id and adds "ingest_key" to params_json; an
+     * unknown id is answered 404 without calling the route. A pattern cannot
+     * capture "ingest_key" itself. Non-zero when the route is rejected. */
     int (*register_api_route)(const char* method, const char* path_pattern,
                               const RelayApiRouteVtable* vt);
     /* Admission filter (feature-access-control). */
@@ -306,6 +379,45 @@ typedef struct RelayHostApi {
     int (*authorize_ingest_from)(const char* key, const char* description,
                                  const char* remote_addr, RelayStream** out);
     int (*authorize_egress_from)(const char* key, const char* remote_addr, RelayStream** out);
+
+    /* Plugin events: tell the other plugins (the audit log, webhooks, ...)
+     * what this plugin changed. The host names the event after the plugin,
+     *   <plugin name>.<type>     (the namespace of its routes, see
+     *                             register_api_route: access_control.rule.created)
+     * so a plugin can speak neither for the Relay nor for another plugin. The
+     * actor is the API key whose request the plugin is serving, "" otherwise.
+     * Observers receive it like any RelayEvent, the emitting plugin included.
+     * The plugin decides what data_json reveals: never a key, a secret or
+     * anything another plugin must not read.
+     *
+     * events_open: only during the plugin's init(); the handle bound to that
+     * plugin, the same one on every call within one init(). NULL outside
+     * init() or when the host takes no events. Valid until the plugin is
+     * unloaded; any other handle is rejected. */
+    RelayEventSource* (*events_open)(void);
+    /* `type`: 1..64 of [a-z0-9_] in dot-separated parts ("rule.created").
+     * `stream_id`: the stream it concerns, 0 for none. `data_json`: a JSON
+     * object of at most 8 KiB, NULL for {}. Delivered synchronously before the
+     * call returns; an event raised while handling events more than a few
+     * levels deep is dropped. 0 = emitted, non-zero = rejected. */
+    int (*emit_event)(RelayEventSource* source, const char* type, int64_t stream_id,
+                      const char* data_json);
+
+    /* Drop the players connected with one player key of a stream (the ids of
+     * GET /api/v1/streams/{id} "player_keys"); the key stays valid, so a
+     * plugin that refuses it in admission keeps them out. Returns the number
+     * of players dropped (0: none connected), <0 when the stream has no such
+     * key or a remote authorizer owns the streams. */
+    int (*kick_player_key)(int64_t stream_id, int64_t player_key_id);
+
+    /* Read a live stream in-process by its id (quality analysis), from the
+     * newest data on, like a player but not counted as one: it is not in
+     * "players" or the stats, and a stream with only taps left is torn down
+     * as if nobody watched. Read and close it with consumer_next /
+     * consumer_lag_events / consumer_close; consumer_next answers <0 once
+     * the publisher is gone for good. NULL when the stream has no publisher
+     * (or the id is unknown). No key is involved. */
+    RelayConsumer* (*stream_tap_open)(int64_t stream_id);
 } RelayHostApi;
 
 /* ---- the single exported entry point ------------------------------------ */

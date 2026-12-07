@@ -1,5 +1,7 @@
 #include "api/admin_controller.hpp"
 
+#include "core/actor.hpp"
+
 #include "api/http_server.hpp"
 #include "build_info.hpp"
 #include "util/time.hpp"
@@ -18,10 +20,16 @@ namespace {
 json mapping_json(const ids::Mapping& m, core::StreamRegistry& registry) {
     auto stream = registry.find_live(m.ingest_key);
     const bool live = stream && stream->has_producer();
+    json player_keys = json::array();
+    for (std::size_t i = 0; i < m.egress_keys.size(); ++i)
+        player_keys.push_back({{"id", i < m.egress_key_ids.size() ? m.egress_key_ids[i] : 0},
+                               {"key", m.egress_keys[i]}});
     return json{
+        {"id", m.id},
         {"ingest_key", m.ingest_key},
         {"name", m.name},
         {"egress_keys", m.egress_keys},
+        {"player_keys", player_keys},
         {"live", live},
         {"players", stream ? stream->consumer_count() : 0},
         {"created_at", m.created_at},
@@ -44,6 +52,23 @@ void set_error(httplib::Response& res, int status, const std::string& code,
     res.set_content(error_body(code, message), "application/json");
 }
 
+// What an update changed, for the stream.updated event: the name from and to,
+// the egress keys only by how many came and went (they are credentials).
+json stream_changes(const ids::Mapping& before, const ids::Mapping& after) {
+    json changes = json::object();
+    if (before.name != after.name) changes["name"] = {{"from", before.name}, {"to", after.name}};
+    const auto count_missing = [](const std::vector<std::string>& from,
+                                  const std::vector<std::string>& in) {
+        return std::count_if(from.begin(), from.end(), [&](const std::string& k) {
+            return std::find(in.begin(), in.end(), k) == in.end();
+        });
+    };
+    const auto added = count_missing(after.egress_keys, before.egress_keys);
+    const auto removed = count_missing(before.egress_keys, after.egress_keys);
+    if (added || removed) changes["egress_keys"] = {{"added", added}, {"removed", removed}};
+    return changes;
+}
+
 } // namespace
 
 AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry& ids,
@@ -57,8 +82,17 @@ AdminController::AdminController(core::StreamRegistry& registry, ids::IdRegistry
       plugins_(plugins), endpoints_(std::move(endpoints)), started_(started),
       observers_(observers) {}
 
-void AdminController::audit(const std::string& action, const std::string& detail) const {
-    if (observers_) observers_->admin_action("api", action, detail);
+void AdminController::emit(const std::string& type, std::int64_t stream_id,
+                           const std::string& ingest_key, const json& data) const {
+    if (observers_)
+        observers_->emit(
+            core::Event{type, core::current_actor(), stream_id, ingest_key, data.dump()});
+}
+
+std::optional<ids::Mapping> AdminController::find_stream(const std::string& id) const {
+    const auto parsed = ids::parse_stream_id(id);
+    if (!parsed) return std::nullopt;
+    return ids_.get_by_id(*parsed);
 }
 
 bool AdminController::writes_disabled(httplib::Response& res) const {
@@ -195,16 +229,19 @@ void AdminController::mount(httplib::Server& server) {
             set_error(res, 409, "conflict", "a provided key already exists");
             return;
         }
-        audit("stream.create", result.mapping.ingest_key);
+        emit("stream.created", result.mapping.id, result.mapping.ingest_key,
+             {{"name", result.mapping.name}});
         set_json(res, 201, mapping_json(result.mapping, registry_));
     });
 
-    // Keys may contain '/': greedy trailing capture.
+    // Streams are addressed by id. The capture is greedy so that every path
+    // below /api/v1/streams/ (an old key-style path included) answers with
+    // the same not_found error.
     server.Get(R"(/api/v1/streams/(.+))",
                [this](const httplib::Request& req, httplib::Response& res) {
-                   const auto m = ids_.get(req.matches[1]);
+                   const auto m = find_stream(req.matches[1]);
                    if (!m) {
-                       set_error(res, 404, "not_found", "unknown ingest key");
+                       set_error(res, 404, "not_found", "unknown stream");
                        return;
                    }
                    set_json(res, 200, mapping_json(*m, registry_));
@@ -236,12 +273,12 @@ void AdminController::mount(httplib::Server& server) {
                              keys.push_back(e.is_string() ? e.get<std::string>() : "");
                          spec.egress_keys = std::move(keys);
                      }
-                     const std::string ingest_key = req.matches[1];
-                     const auto before = ids_.get(ingest_key);
+                     const auto before = find_stream(req.matches[1]);
                      if (!before) {
-                         set_error(res, 404, "not_found", "unknown ingest key");
+                         set_error(res, 404, "not_found", "unknown stream");
                          return;
                      }
+                     const std::string ingest_key = before->ingest_key;
                      auto result = ids_.update(ingest_key, spec);
                      using Error = ids::IdRegistry::CreateResult::Error;
                      if (result.error == Error::kMalformed) {
@@ -261,24 +298,26 @@ void AdminController::mount(httplib::Server& server) {
                          if (std::find(kept.begin(), kept.end(), ek) == kept.end())
                              registry_.revoke_egress(ek);
                      }
-                     audit("stream.update", ingest_key);
+                     emit("stream.updated", result.mapping.id, ingest_key,
+                          {{"name", result.mapping.name},
+                           {"changes", stream_changes(*before, result.mapping)}});
                      set_json(res, 200, mapping_json(result.mapping, registry_));
                  });
 
     server.Delete(R"(/api/v1/streams/(.+))",
                   [this](const httplib::Request& req, httplib::Response& res) {
                       if (writes_disabled(res)) return;
-                      const std::string ingest_key = req.matches[1];
-                      const auto mapping = ids_.get(ingest_key);
-                      if (!ids_.remove(ingest_key)) {
-                          set_error(res, 404, "not_found", "unknown ingest key");
+                      const auto mapping = find_stream(req.matches[1]);
+                      if (!mapping || !ids_.remove(mapping->ingest_key)) {
+                          set_error(res, 404, "not_found", "unknown stream");
                           return;
                       }
+                      const std::string& ingest_key = mapping->ingest_key;
                       // The keys are gone; the live session goes with them.
-                      if (mapping)
-                          for (const auto& ek : mapping->egress_keys) registry_.revoke_egress(ek);
+                      for (const auto& ek : mapping->egress_keys) registry_.revoke_egress(ek);
                       registry_.kick_stream(ingest_key);
-                      audit("stream.delete", ingest_key);
+                      // Plugins drop what they keep for the id (access rules).
+                      emit("stream.deleted", mapping->id, ingest_key, {{"name", mapping->name}});
                       res.status = 204;
                   });
 
@@ -310,7 +349,7 @@ void AdminController::mount(httplib::Server& server) {
             set_error(res, 500, "storage_error", "the key could not be stored");
             return;
         }
-        audit("apikey.create", created.name);
+        emit("apikey.created", 0, "", {{"id", created.id}, {"name", created.name}});
         set_json(res, 201,
                  json{{"id", created.id},
                       {"name", created.name},
@@ -329,7 +368,7 @@ void AdminController::mount(httplib::Server& server) {
                           set_error(res, 404, "not_found", "unknown key id");
                           return;
                       }
-                      audit("apikey.delete", req.matches[1]);
+                      emit("apikey.deleted", 0, "", {{"id", id}});
                       res.status = 204;
                   });
 }

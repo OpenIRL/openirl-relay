@@ -1,6 +1,7 @@
 // Feature-plugin hooks: the ObserverHub fan-out, the registry
 // driving stream lifecycle + stats samples through it, and the plugin-host C
 // ABI wrappers for observers and management routes.
+#include "core/actor.hpp"
 #include "core/observer.hpp"
 #include "core/stream_registry.hpp"
 #include "ids/id_registry.hpp"
@@ -31,29 +32,25 @@ core::StreamRegistry::Options fast_opts() {
     return o;
 }
 
-// Records everything an observer sees.
+// Records everything an observer sees; an event as
+// "type actor#stream_id key data_json" (actor "-" for the Relay itself).
 struct RecordingObserver : core::StreamObserver {
     std::mutex mutex;
-    std::vector<std::string> started, stopped;
+    std::vector<std::string> events;
     std::vector<core::StatsSample> samples;
-    std::vector<std::string> admin;
 
-    void on_stream_started(const std::string& k) override {
+    void on_event(const core::Event& e) override {
         std::lock_guard l(mutex);
-        started.push_back(k);
-    }
-    void on_stream_stopped(const std::string& k) override {
-        std::lock_guard l(mutex);
-        stopped.push_back(k);
+        events.push_back(e.type + " " + (e.actor.empty() ? "-" : e.actor) + "#" +
+                         std::to_string(e.stream_id) + " " + e.ingest_key + " " + e.data_json);
     }
     void on_stats_sample(const core::StatsSample& s) override {
         std::lock_guard l(mutex);
         samples.push_back(s);
     }
-    void on_admin_action(const std::string& a, const std::string& action,
-                         const std::string& detail) override {
+    std::vector<std::string> seen() {
         std::lock_guard l(mutex);
-        admin.push_back(a + ":" + action + ":" + detail);
+        return events;
     }
 };
 
@@ -66,19 +63,19 @@ TEST(ObserverHub, FansOutToEveryObserver) {
     hub.add(a);
     hub.add(b);
 
-    hub.stream_started("live_a");
-    hub.admin_action("api", "stream.delete", "live_a");
+    hub.emit({"stream.online", "", 3, "live_a", "{}"});
+    hub.emit({"stream.deleted", "api", 3, "live_a", R"({"name":"Cam"})"});
     core::StatsSample s;
     s.ingest_key = "live_a";
     s.bitrate_kbps = 4200;
     hub.stats_sample(s);
 
-    EXPECT_EQ(a->started.size(), 1u);
-    EXPECT_EQ(b->started.size(), 1u);
+    const std::vector<std::string> both{"stream.online -#3 live_a {}",
+                                        R"(stream.deleted api#3 live_a {"name":"Cam"})"};
+    EXPECT_EQ(a->seen(), both); // in order, to every observer
+    EXPECT_EQ(b->seen(), both);
     ASSERT_EQ(a->samples.size(), 1u);
     EXPECT_EQ(a->samples[0].bitrate_kbps, 4200u);
-    ASSERT_EQ(b->admin.size(), 1u);
-    EXPECT_EQ(b->admin[0], "api:stream.delete:live_a");
 }
 
 TEST(ObserverHub, EmptyByDefault) {
@@ -96,10 +93,10 @@ TEST(ObserverHub, RemovedObserverGetsNoCallbacks) {
     hub.add(removed);
 
     hub.remove(removed);
-    hub.stream_started("live_a");
+    hub.emit({"stream.online", "", 1, "live_a", "{}"});
 
-    EXPECT_EQ(kept->started.size(), 1u);
-    EXPECT_TRUE(removed->started.empty());
+    EXPECT_EQ(kept->seen().size(), 1u);
+    EXPECT_TRUE(removed->seen().empty());
 }
 
 TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
@@ -115,11 +112,10 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
 
     auto acquired = registry.acquire_ingest("live_a", "test://peer");
     ASSERT_TRUE(acquired.stream);
-    {
-        std::lock_guard l(obs->mutex);
-        ASSERT_EQ(obs->started.size(), 1u);
-        EXPECT_EQ(obs->started[0], "live_a");
-    }
+    EXPECT_EQ(obs->seen(),
+              (std::vector<std::string>{
+                  R"(connection.accepted -#1 live_a {"direction":"ingest","remote_addr":""})",
+                  "stream.online -#1 live_a {}"}));
 
     // A publisher stats update should surface as a sample on the next janitor
     // tick (1 s cadence).
@@ -139,6 +135,7 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
         for (const auto& s : obs->samples) {
             if (s.ingest_key != "live_a" || s.bitrate_kbps != 5000) continue;
             saw = true;
+            EXPECT_EQ(s.stream_id, 1);
             // Single path: a connection-level rtt and no per-link detail.
             EXPECT_GE(s.rtt_ms, 0.0);
             EXPECT_FALSE(s.peers_json.has_value());
@@ -147,11 +144,49 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
     }
 
     registry.release_ingest(acquired.stream);
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline -#1 live_a {"reason":"disconnected"})");
+
+    // A kicked publisher goes offline with its reason.
+    acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
+    ASSERT_TRUE(registry.kick_stream("live_a"));
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline -#1 live_a {"reason":"kicked"})");
+}
+
+// A kick made while serving an API request names that request's key as the
+// actor; what publishers do on their own stays the Relay's.
+TEST(StreamRegistryObservers, AKickNamesTheKeyThatAskedForIt) {
+    core::ObserverHub hub;
+    auto obs = std::make_shared<RecordingObserver>();
+    hub.add(obs);
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    registry.set_observers(&hub);
+
+    auto acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
     {
-        std::lock_guard l(obs->mutex);
-        ASSERT_EQ(obs->stopped.size(), 1u);
-        EXPECT_EQ(obs->stopped[0], "live_a");
+        core::ActorScope request("console (#2)");
+        ASSERT_TRUE(registry.kick_stream("live_a"));
     }
+    EXPECT_EQ(obs->seen().back(), R"(stream.offline console (#2)#1 live_a {"reason":"kicked"})");
+
+    acquired = registry.acquire_ingest("live_a", "test://peer");
+    ASSERT_TRUE(acquired.stream);
+    EXPECT_EQ(obs->seen().back(), "stream.online -#1 live_a {}");
+}
+
+TEST(Actor, ScopesNestAndRestore) {
+    EXPECT_EQ(core::current_actor(), "");
+    {
+        core::ActorScope outer(core::api_key_actor(2, "console"));
+        EXPECT_EQ(core::current_actor(), "console (#2)");
+        {
+            core::ActorScope inner("");
+            EXPECT_EQ(core::current_actor(), "");
+        }
+        EXPECT_EQ(core::current_actor(), "console (#2)");
+    }
+    EXPECT_EQ(core::current_actor(), "");
 }
 
 TEST(StreamRegistryObservers, BondedSamplesCarryPeersJson) {
@@ -216,27 +251,25 @@ namespace {
 
 // Minimal plugin-side observer counting callbacks through the C vtable.
 struct CObserverState {
-    int started = 0, stopped = 0, samples = 0, admin = 0;
-    std::string last_key;
+    int samples = 0;
+    std::vector<std::string> events; // "type actor#id key data"
+    std::int64_t last_sample_stream = 0;
     std::uint32_t last_bitrate = 0;
 };
 
 // The C vtable's create() takes no argument; tests hand it their state here.
 CObserverState* g_observer_state = nullptr;
 
-void cobs_started(void* self, const char* key) {
-    auto* s = static_cast<CObserverState*>(self);
-    s->started++;
-    s->last_key = key ? key : "";
+void cobs_event(void* self, const RelayEvent* e) {
+    static_cast<CObserverState*>(self)->events.push_back(
+        std::string(e->type) + " " + e->actor + "#" + std::to_string(e->stream_id) + " " +
+        e->ingest_key + " " + e->data_json);
 }
-void cobs_stopped(void* self, const char*) { static_cast<CObserverState*>(self)->stopped++; }
 void cobs_sample(void* self, const RelayStatsSample* sample) {
     auto* s = static_cast<CObserverState*>(self);
     s->samples++;
+    s->last_sample_stream = sample->stream_id;
     s->last_bitrate = sample->bitrate_kbps;
-}
-void cobs_admin(void* self, const char*, const char*, const char*) {
-    static_cast<CObserverState*>(self)->admin++;
 }
 
 } // namespace
@@ -247,32 +280,29 @@ TEST(HostApiObserverWrapper, ForwardsAllCallbacks) {
     RelayObserverVtable vt{};
     vt.create = [] { return static_cast<void*>(g_observer_state); };
     vt.destroy = [](void*) {};
-    vt.on_stream_started = &cobs_started;
-    vt.on_stream_stopped = &cobs_stopped;
+    vt.on_event = &cobs_event;
     vt.on_stats_sample = &cobs_sample;
-    vt.on_admin_action = &cobs_admin;
 
     {
         auto observer = plugin::wrap_observer_vtable(vt);
-        observer->on_stream_started("live_x");
-        observer->on_stream_stopped("live_x");
+        observer->on_event({"stream.online", "", 7, "live_x", "{}"});
         core::StatsSample s;
+        s.stream_id = 7;
         s.bitrate_kbps = 999;
         observer->on_stats_sample(s);
-        observer->on_admin_action("api", "act", "detail");
 
         core::ObserverHub hub;
         hub.add(observer);
-        hub.stream_started("live_y");
+        hub.emit({"apikey.created", "api", 0, "", R"({"id":3,"name":"ci"})"});
     }
     g_observer_state = nullptr;
 
-    EXPECT_EQ(state.started, 2);
-    EXPECT_EQ(state.last_key, "live_y");
-    EXPECT_EQ(state.stopped, 1);
+    EXPECT_EQ(state.events, (std::vector<std::string>{
+                                "stream.online #7 live_x {}",
+                                R"(apikey.created api#0  {"id":3,"name":"ci"})"}));
     EXPECT_EQ(state.samples, 1);
+    EXPECT_EQ(state.last_sample_stream, 7);
     EXPECT_EQ(state.last_bitrate, 999u);
-    EXPECT_EQ(state.admin, 1);
 }
 
 // ---- route registration is attributed to the initializing plugin ------------------
@@ -371,7 +401,7 @@ struct BlockAddrFilter : core::AdmissionFilter {
     std::string blocked;
     int calls = 0;
     bool admit(const std::string& direction, const std::string&, const std::string&,
-               const std::string& remote_addr) override {
+               std::int64_t, std::int64_t, const std::string& remote_addr) override {
         ++calls;
         if (direction == "egress" && remote_addr == blocked) return false;
         return true;
@@ -417,16 +447,24 @@ TEST(HostApiAdmissionWrapper, ForwardsAndFailsClosed) {
     static int last_calls = 0;
     vt.create = [] { return static_cast<void*>(new S()); };
     vt.destroy = [](void* s) { delete static_cast<S*>(s); };
-    vt.admit = [](void* s, const char* dir, const char*, const char*, const char* addr) -> int {
+    static std::int64_t last_stream_id = 0;
+    static std::int64_t last_player_key_id = 0;
+    vt.admit = [](void* s, const char* dir, const char*, const char*, std::int64_t stream_id,
+                  std::int64_t player_key_id, const char* addr) -> int {
         static_cast<S*>(s)->calls++;
         last_calls = static_cast<S*>(s)->calls;
+        last_stream_id = stream_id;
+        last_player_key_id = player_key_id;
         // Deny ingest from 1.2.3.4.
         return (std::string(dir) == "ingest" && std::string(addr) == "1.2.3.4") ? 1 : 0;
     };
     auto filter = plugin::wrap_admission_vtable(vt);
-    EXPECT_FALSE(filter->admit("ingest", "k", "k", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("egress", "k", "s", "1.2.3.4"));
-    EXPECT_TRUE(filter->admit("ingest", "k", "k", "9.9.9.9"));
+    EXPECT_FALSE(filter->admit("ingest", "k", "k", 7, 0, "1.2.3.4"));
+    EXPECT_EQ(last_stream_id, 7);
+    EXPECT_TRUE(filter->admit("egress", "k", "s", 0, 0, "1.2.3.4"));
+    EXPECT_EQ(last_stream_id, 0);
+    EXPECT_TRUE(filter->admit("egress", "p", "s", 9, 42, "9.9.9.9"));
+    EXPECT_EQ(last_player_key_id, 42);
     EXPECT_EQ(last_calls, 3);
 }
 
@@ -434,10 +472,16 @@ namespace {
 
 // Records what admission saw; denies one address in both directions.
 struct RecordingFilter : core::AdmissionFilter {
-    std::vector<std::string> seen; // "direction key ingest_key addr"
+    // "direction key ingest_key#stream_id addr", "/player_key_id" after the
+    // stream id when there is one.
+    std::vector<std::string> seen;
     bool admit(const std::string& direction, const std::string& key,
-               const std::string& ingest_key, const std::string& remote_addr) override {
-        seen.push_back(direction + " " + key + " " + ingest_key + " " + remote_addr);
+               const std::string& ingest_key, std::int64_t stream_id, std::int64_t player_key_id,
+               const std::string& remote_addr) override {
+        seen.push_back(direction + " " + key + " " + ingest_key + "#" +
+                       std::to_string(stream_id) +
+                       (player_key_id ? "/" + std::to_string(player_key_id) : "") + " " +
+                       remote_addr);
         return remote_addr != "203.0.113.9";
     }
 };
@@ -476,15 +520,15 @@ TEST(HostApiAdmission, PluginAdaptersPassThePeerAddress) {
     api->stream_release(unknown);
 
     EXPECT_EQ(filter->seen, (std::vector<std::string>{
-                                "ingest live_a live_a 203.0.113.9",
-                                "egress play_a live_a 203.0.113.9",
-                                "ingest live_a live_a 198.51.100.1",
-                                "egress play_a live_a 2001:db8::1", "ingest live_a live_a ",
-                                "ingest live_a live_a "}));
+                                "ingest live_a live_a#1 203.0.113.9",
+                                "egress play_a live_a#1/1 203.0.113.9",
+                                "ingest live_a live_a#1 198.51.100.1",
+                                "egress play_a live_a#1/1 2001:db8::1", "ingest live_a live_a#1 ",
+                                "ingest live_a live_a#1 "}));
 }
 
-// The filter learns which stream a key belongs to (a player key resolves to
-// its stream), so per-stream rules work for players too. A key that does not
+// The filter learns which stream a key belongs to, by key and by id (a player
+// key resolves to its stream), so per-stream rules work for players too. A key that does not
 // resolve reaches the filter with no stream, and a client the filter denies is
 // told "not authorized" whether its key exists or not.
 TEST(StreamRegistryAdmission, FilterSeesTheStreamAndHidesKeyValidity) {
@@ -501,10 +545,41 @@ TEST(StreamRegistryAdmission, FilterSeesTheStreamAndHidesKeyValidity) {
     EXPECT_EQ(registry.acquire_egress("play_nope", "203.0.113.9").reason,
               core::DenyReason::kNotAuthorized);
     EXPECT_EQ(filter->seen,
-              (std::vector<std::string>{"egress play_a live_a 198.51.100.1",
-                                        "ingest live_nope  198.51.100.1",
-                                        "ingest live_nope  203.0.113.9",
-                                        "egress play_nope  203.0.113.9"}));
+              (std::vector<std::string>{"egress play_a live_a#1/1 198.51.100.1",
+                                        "ingest live_nope #0 198.51.100.1",
+                                        "ingest live_nope #0 203.0.113.9",
+                                        "egress play_nope #0 203.0.113.9"}));
+}
+
+// A plugin drops the players of one player key by the key's id; the key
+// stays valid and other keys' players stay.
+TEST(HostApiKick, DropsThePlayersOfOnePlayerKey) {
+    auto ids = make_ids();
+    ids::IdRegistry::UpdateSpec spec;
+    spec.egress_keys = std::vector<std::string>{"play_a", "play_b"};
+    const auto mapping = ids->update("live_a", spec).mapping;
+    ASSERT_EQ(mapping.egress_key_ids.size(), 2u);
+    core::StreamRegistry registry(fast_opts(), ids);
+    plugin::HostApiBridge bridge(registry, {}, {});
+    const RelayHostApi* api = bridge.api();
+    ASSERT_NE(api->kick_player_key, nullptr);
+
+    auto ingest = registry.acquire_ingest("live_a", "test://pub");
+    ASSERT_TRUE(ingest.stream);
+    auto a = registry.acquire_egress("play_a");
+    auto b = registry.acquire_egress("play_b");
+    ASSERT_TRUE(a.stream && b.stream);
+    auto player_a = a.stream->open_consumer("play_a");
+    auto player_b = b.stream->open_consumer("play_b");
+
+    EXPECT_EQ(api->kick_player_key(mapping.id, mapping.egress_key_ids[0]), 1);
+    EXPECT_TRUE(player_a->revoked());
+    EXPECT_FALSE(player_b->revoked());
+    EXPECT_TRUE(registry.acquire_egress("play_a").stream); // the key still works
+    EXPECT_EQ(api->kick_player_key(mapping.id, mapping.egress_key_ids[0]), 0);
+    EXPECT_LT(api->kick_player_key(mapping.id, 999), 0);
+    EXPECT_LT(api->kick_player_key(999, mapping.egress_key_ids[1]), 0);
+    registry.release_ingest(ingest.stream);
 }
 
 TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
@@ -518,12 +593,12 @@ TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
         EXPECT_EQ(self, g_observer_state);
         destroyed++;
     };
-    vt.on_stream_started = &cobs_started;
+    vt.on_event = &cobs_event;
     vt.on_stats_sample = &cobs_sample;
 
     {
         auto observer = plugin::wrap_observer_vtable(vt);
-        observer->on_stream_started("live_z");
+        observer->on_event({"stream.online", "", 1, "live_z", "{}"});
         core::StatsSample s;
         s.bitrate_kbps = 1234;
         observer->on_stats_sample(s);
@@ -532,10 +607,55 @@ TEST(HostApiObserverWrapper, SelfLifetimeAndCounts) {
     g_observer_state = nullptr;
 
     EXPECT_EQ(destroyed, 1);
-    EXPECT_EQ(state.started, 1);
-    EXPECT_EQ(state.last_key, "live_z");
+    EXPECT_EQ(state.events.size(), 1u);
     EXPECT_EQ(state.samples, 1);
     EXPECT_EQ(state.last_bitrate, 1234u);
+}
+
+// A plugin taps a live stream by id: it reads what the publisher pushes from
+// the newest data on, is no player (not counted, not revoked by key, does not
+// keep the stream), and ends with the publisher.
+TEST(HostApiTap, ReadsALiveStreamByIdWithoutCountingAsAPlayer) {
+    core::StreamRegistry registry(fast_opts(), make_ids());
+    plugin::HostApiBridge bridge(registry, {}, {});
+    const RelayHostApi* api = bridge.api();
+    ASSERT_NE(api->stream_tap_open, nullptr);
+    EXPECT_EQ(api->stream_tap_open(1), nullptr); // no publisher yet
+    EXPECT_EQ(api->stream_tap_open(0), nullptr);
+    EXPECT_EQ(api->stream_tap_open(99), nullptr);
+
+    RelayStream* producer = nullptr;
+    ASSERT_EQ(api->authorize_ingest("live_a", "test://peer", &producer), 0);
+    const std::uint8_t before[] = {9};
+    api->stream_push(producer, before, sizeof(before));
+    RelayConsumer* tap = api->stream_tap_open(1);
+    ASSERT_NE(tap, nullptr);
+    const auto live = registry.find_live("live_a");
+    ASSERT_TRUE(live);
+    EXPECT_EQ(live->consumer_count(), 0);
+
+    const std::uint8_t a[] = {1, 2}, b[] = {3};
+    api->stream_push(producer, a, sizeof(a));
+    api->stream_push(producer, b, sizeof(b));
+    std::uint8_t buf[8];
+    ASSERT_EQ(api->consumer_next(tap, buf, sizeof(buf), 100), 2); // from the newest data on
+    EXPECT_EQ(buf[0], 1);
+    ASSERT_EQ(api->consumer_next(tap, buf, sizeof(buf), 100), 1);
+    EXPECT_EQ(buf[0], 3);
+    EXPECT_EQ(api->consumer_next(tap, buf, sizeof(buf), 0), 0);
+
+    EXPECT_EQ(registry.revoke_egress(""), 0); // a tap holds no key
+    bool players_seen = false;
+    for (const auto& info : registry.live_snapshot())
+        if (info.ingest_key == "live_a") players_seen = info.consumers != 0;
+    EXPECT_FALSE(players_seen);
+
+    api->stream_release(producer);
+    registry.teardown_expired(); // only a tap is left: torn down like an unwatched stream
+    int last = 0;
+    for (int i = 0; i < 50 && last >= 0; ++i) last = api->consumer_next(tap, buf, sizeof(buf), 20);
+    EXPECT_LT(last, 0);
+    api->consumer_close(tap);
 }
 
 TEST(HostApiBridgeConsumer, ReportsLagEvents) {

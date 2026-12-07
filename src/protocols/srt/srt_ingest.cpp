@@ -64,30 +64,29 @@ void SrtIngestAdapter::stop() {
 }
 
 int SrtIngestAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversion*/,
-                                      const sockaddr* /*peeraddr*/, const char* streamid) {
-    // Pre-handshake gate: unknown/unmapped keys and keys that already have a
-    // publisher never complete the handshake (fail closed). The producer is
-    // attached post-accept.
+                                      const sockaddr* peeraddr, const char* streamid) {
+    // Pre-handshake gate: unknown/unmapped keys, denied sources and keys that
+    // already have a publisher never complete the handshake (fail closed).
+    // The admission filters see every attempt here, a guessed key too; a
+    // denied one is answered like an unknown key. The producer is attached
+    // post-accept.
     auto* self = static_cast<SrtIngestAdapter*>(opaque);
+    const std::string ip = ip_of(peeraddr);
     const auto normalized = core::normalize_streamid(streamid ? streamid : "");
     if (!normalized || normalized->mode == core::StreamIdMode::kRequest) {
+        self->registry_.refused("ingest", "malformed", 0, "", ip);
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 400);
         return -1;
     }
-    const auto auth = self->registry_.authorizer()->authorize_ingest(normalized->key);
-    if (!auth.allowed) {
+    switch (self->registry_.screen_ingest(normalized->key, ip)) {
+    case core::StreamRegistry::Screen::kAdmitted: return 0;
+    case core::StreamRegistry::Screen::kBusy:
+        srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 409);
+        return -1;
+    default:
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 403);
         return -1;
     }
-    // Refused here rather than after accept: a socket closed right after the
-    // handshake looks connected to the caller until its idle timeout. The
-    // post-accept attach still decides a race between two callers.
-    if (const auto live = self->registry_.find_live(auth.ingest_key);
-        live && live->has_producer()) {
-        srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 409);
-        return -1;
-    }
-    return 0;
 }
 
 void SrtIngestAdapter::accept_loop() {
@@ -106,6 +105,7 @@ void SrtIngestAdapter::accept_loop() {
         if (opts_.latency_max_ms > 0 && negotiated > opts_.latency_max_ms) {
             logger->warn("rejecting publisher {}: latency {} ms exceeds cap {} ms",
                          peer_address(sock), negotiated, opts_.latency_max_ms);
+            registry_.refused("ingest", "latency", 0, "", peer_ip(sock));
             srt_close(sock);
             continue;
         }
@@ -118,7 +118,8 @@ void SrtIngestAdapter::accept_loop() {
 
         const std::string peer = peer_address(sock);
         auto acquired =
-            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock));
+            registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock),
+                                 /*admitted=*/true);
         if (!acquired.stream) {
             logger->warn("rejecting publisher {} for key '{}': {}", peer, normalized->key,
                          core::deny_reason_name(acquired.reason));
@@ -166,6 +167,9 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
 
     auto last_stats = util::mono_now();
     std::uint64_t bytes_since_stats = 0;
+    // Totals at the last sample, for the delivered share of each interval.
+    std::int64_t received_before = 0;
+    std::int64_t dropped_before = 0;
 
     char buf[1500];
     for (;;) {
@@ -219,7 +223,14 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
                 s.uptime_s = static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::seconds>(now - started).count());
                 s.latency_ms = negotiated_latency;
-                s.quality = perf.pctRcvQuality; // receive-side delivered share, %
+                s.quality = perf.pctRcvQuality; // first-try share, % (link quality)
+                const std::int64_t received = perf.pktRecvUniqueTotal;
+                const std::int64_t dropped = perf.pktRcvDropTotal;
+                s.delivered = core::delivered_pct(
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0, received - received_before)),
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0, dropped - dropped_before)));
+                received_before = received;
+                dropped_before = dropped;
                 fill_bonded_stats(sock, s);
                 stream->update_publisher_stats(s);
             }

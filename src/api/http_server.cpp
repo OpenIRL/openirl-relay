@@ -1,5 +1,7 @@
 #include "api/http_server.hpp"
 
+#include "core/actor.hpp"
+
 #include "util/log.hpp"
 
 #include <nlohmann/json.hpp>
@@ -104,11 +106,19 @@ HttpServer::HttpServer(Options opts) : opts_(std::move(opts)), limiter_(opts_.ra
             // Authenticated (management) listener: successful bearer auth is
             // never throttled — the rate limit only brakes FAILED auth
             // attempts (brute force). /health stays open.
+            // The request runs as the key that authenticated it: events it
+            // causes name that key (core/actor.hpp). A worker serves one
+            // request at a time, so the actor is set here and cleared after.
+            core::set_current_actor("");
             if (req.path == "/health") return httplib::Server::HandlerResponse::Unhandled;
             const std::string header = req.get_header_value("Authorization");
             constexpr std::string_view kBearer = "Bearer ";
-            if (header.rfind(kBearer, 0) == 0 && opts_.auth->verify(header.substr(kBearer.size())))
-                return httplib::Server::HandlerResponse::Unhandled;
+            if (header.rfind(kBearer, 0) == 0) {
+                if (const auto key = opts_.auth->verify(header.substr(kBearer.size()))) {
+                    core::set_current_actor(core::api_key_actor(key->id, key->name));
+                    return httplib::Server::HandlerResponse::Unhandled;
+                }
+            }
             if (!limiter_.allow(caller_key(req))) {
                 res.status = 429;
                 res.set_content(error_body("rate_limited", "too many failed auth attempts"),
@@ -129,6 +139,8 @@ HttpServer::HttpServer(Options opts) : opts_(std::move(opts)), limiter_(opts_.ra
         }
         return httplib::Server::HandlerResponse::Unhandled;
     });
+    server_.set_post_routing_handler(
+        [](const httplib::Request&, httplib::Response&) { core::set_current_actor(""); });
 }
 
 HttpServer::~HttpServer() { stop(); }

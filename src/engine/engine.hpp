@@ -101,7 +101,11 @@ private:
 
     // Serves /api/v1/plugins/ on the management listener. Declared before the
     // HTTP servers: their handlers reference it until they stop.
-    api::PluginRouter plugin_routes_;
+    api::PluginRouter plugin_routes_{[this](std::int64_t id) -> std::optional<std::string> {
+        const auto mapping = ids_ ? ids_->get_by_id(id) : std::nullopt;
+        if (!mapping) return std::nullopt;
+        return mapping->ingest_key;
+    }};
     std::unique_ptr<api::HttpServer> mgmt_http_;
     std::unique_ptr<api::HttpServer> public_http_;
     std::unique_ptr<api::AdminController> admin_;

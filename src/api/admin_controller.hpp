@@ -11,9 +11,12 @@
 #include "plugin/plugin_host.hpp"
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace relay::api {
@@ -33,6 +36,7 @@ private:
     // Returns true (and writes the 409 response) when writes
     // are disabled.
     bool writes_disabled(httplib::Response& res) const;
+    std::optional<ids::Mapping> find_stream(const std::string& id) const;
 
     core::StreamRegistry& registry_;
     ids::IdRegistry& ids_;
@@ -41,10 +45,12 @@ private:
     plugin::PluginHost* plugins_; // may be null in tests
     core::EndpointsProvider endpoints_;
     const std::chrono::steady_clock::time_point started_;
-    core::ObserverHub* observers_; // audit fan-out; may be null
+    core::ObserverHub* observers_; // event fan-out; may be null
 
-    // Emit an audit action to observers (feature-audit-log). No-op without a hub.
-    void audit(const std::string& action, const std::string& detail) const;
+    // Emit a management event (actor "api") to observers: the audit log,
+    // webhooks, access control. No-op without a hub.
+    void emit(const std::string& type, std::int64_t stream_id, const std::string& ingest_key,
+              const nlohmann::json& data) const;
 };
 
 } // namespace relay::api

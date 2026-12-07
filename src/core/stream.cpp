@@ -5,14 +5,17 @@ namespace relay::core {
 // ---- Consumer ---------------------------------------------------------------
 
 Consumer::Consumer(std::shared_ptr<Stream> stream, std::uint64_t start_offset,
-                   std::string egress_key)
-    : stream_(std::move(stream)), cursor_(start_offset), egress_key_(std::move(egress_key)) {
+                   std::string egress_key, bool tap)
+    : stream_(std::move(stream)), cursor_(start_offset), egress_key_(std::move(egress_key)),
+      tap_(tap) {
+    if (tap_) return;
     stream_->consumer_count_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(stream_->mutex_);
     stream_->consumers_.insert(this);
 }
 
 Consumer::~Consumer() {
+    if (tap_) return;
     stream_->consumer_count_.fetch_sub(1, std::memory_order_relaxed);
     std::lock_guard lock(stream_->mutex_);
     stream_->consumers_.erase(this);
@@ -32,8 +35,8 @@ bool Consumer::ended() const { return revoked() || stream_->ring_.closed(); }
 
 // ---- Stream -----------------------------------------------------------------
 
-Stream::Stream(std::string ingest_key, int ring_capacity_ms)
-    : ingest_key_(std::move(ingest_key)), ring_(ring_capacity_ms) {
+Stream::Stream(std::string ingest_key, int ring_capacity_ms, std::int64_t stream_id)
+    : ingest_key_(std::move(ingest_key)), stream_id_(stream_id), ring_(ring_capacity_ms) {
     last_activity_ = util::mono_now();
 }
 
@@ -71,11 +74,16 @@ std::unique_ptr<Consumer> Stream::open_consumer(std::string egress_key) {
                                       std::move(egress_key));
 }
 
+std::unique_ptr<Consumer> Stream::open_tap() {
+    return std::make_unique<Consumer>(shared_from_this(), ring_.next_offset(), "", true);
+}
+
 int Stream::revoke_consumers(const std::string& egress_key) {
     int revoked = 0;
     std::lock_guard lock(mutex_);
     for (Consumer* c : consumers_) {
-        if (c->egress_key() != egress_key) continue;
+        // One already revoked and not yet gone is not dropped again.
+        if (c->egress_key() != egress_key || c->revoked()) continue;
         c->revoke();
         ++revoked;
     }
