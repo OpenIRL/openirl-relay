@@ -48,6 +48,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   (a publisher connecting or leaving).
 - `stream.updated` says what changed: the name from and to, and how many
   player keys were added and removed (never the keys themselves).
+- Plugins can raise events of their own (`events_open`/`emit_event`), so the
+  audit trail shows what they changed, for example a new access rule. The
+  Relay names each event after its plugin (`access_control.rule.created`), so a
+  plugin can speak neither for the Relay nor for another plugin.
 
 ### Fixed
 

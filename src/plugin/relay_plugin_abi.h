@@ -30,6 +30,7 @@ typedef struct RelayStream RelayStream;
 typedef struct RelayConsumer RelayConsumer;
 /* A plugin's own settings document (RelayHostApi::settings_open). */
 typedef struct RelaySettings RelaySettings;
+typedef struct RelayEventSource RelayEventSource;
 
 /* Typed denials (mirror of core::DenyReason). */
 #define RELAY_DENY_NOT_FOUND      1
@@ -115,6 +116,9 @@ typedef struct RelayStatsSample {
  *   apikey.deleted {"id"}                         ... and revoked
  *   plugin.settings.updated {"plugin"}            a plugin stored its settings
  *   plugin.settings.deleted {"plugin"}            ... or deleted them
+ *   <plugin>.<type>         the plugin's own      a plugin said what it changed
+ *                                                 (emit_event), e.g.
+ *                                                 access_control.rule.created
  *
  * stream.updated also carries "changes": {"name":{"from","to"}} when it was
  * renamed and {"egress_keys":{"added","removed"}} (counts) when its player
@@ -126,8 +130,8 @@ typedef struct RelayStatsSample {
 typedef struct RelayEvent {
     const char* type;
     /* Who caused it: the management API key whose request it came from, as
-     * "<key name> (#<key id>)" (a stream change, a kick, a plugin's settings
-     * change through its routes); "" for the Relay itself (a publisher connecting or
+     * "<key name> (#<key id>)" (a stream change, a kick, a plugin's change
+     * through its routes); "" for the Relay itself (a publisher connecting or
      * leaving). Plain text for people to read. */
     const char* actor;
     /* The stream it concerns; 0 for none, or when a remote authorizer owns the
@@ -349,6 +353,29 @@ typedef struct RelayHostApi {
     int (*authorize_ingest_from)(const char* key, const char* description,
                                  const char* remote_addr, RelayStream** out);
     int (*authorize_egress_from)(const char* key, const char* remote_addr, RelayStream** out);
+
+    /* Plugin events: tell the other plugins (the audit log, webhooks, ...)
+     * what this plugin changed. The host names the event after the plugin,
+     *   <plugin name>.<type>     (the namespace of its routes, see
+     *                             register_api_route: access_control.rule.created)
+     * so a plugin can speak neither for the Relay nor for another plugin. The
+     * actor is the API key whose request the plugin is serving, "" otherwise.
+     * Observers receive it like any RelayEvent, the emitting plugin included.
+     * The plugin decides what data_json reveals: never a key, a secret or
+     * anything another plugin must not read.
+     *
+     * events_open: only during the plugin's init(); the handle bound to that
+     * plugin, the same one on every call within one init(). NULL outside
+     * init() or when the host takes no events. Valid until the plugin is
+     * unloaded; any other handle is rejected. */
+    RelayEventSource* (*events_open)(void);
+    /* `type`: 1..64 of [a-z0-9_] in dot-separated parts ("rule.created").
+     * `stream_id`: the stream it concerns, 0 for none. `data_json`: a JSON
+     * object of at most 8 KiB, NULL for {}. Delivered synchronously before the
+     * call returns; an event raised while handling events more than a few
+     * levels deep is dropped. 0 = emitted, non-zero = rejected. */
+    int (*emit_event)(RelayEventSource* source, const char* type, int64_t stream_id,
+                      const char* data_json);
 } RelayHostApi;
 
 /* ---- the single exported entry point ------------------------------------ */

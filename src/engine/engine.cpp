@@ -187,6 +187,17 @@ void Engine::start(const CredentialInput& credential) {
         return plugin::store_settings(*storage_, observers_, plugin_id, document,
                                       util::iso8601_now());
     };
+    // A plugin's own events, named after it; observers match stats by key.
+    callbacks.on_emit_event = [this](const std::string& plugin_id, const std::string& type,
+                                     std::int64_t stream_id, const std::string& data_json) {
+        plugin::emit_plugin_event(
+            observers_,
+            [this](std::int64_t id) {
+                const auto mapping = ids_->get_by_id(id);
+                return mapping ? mapping->ingest_key : std::string();
+            },
+            plugin_id, type, stream_id, data_json);
+    };
     host_api_ = std::make_unique<plugin::HostApiBridge>(*registry_, flatten_config(),
                                                         std::move(callbacks));
 
@@ -347,7 +358,7 @@ void Engine::release_plugin(const std::string& plugin_id) {
     if (r.authorizer && registry_->authorizer() == r.authorizer) registry_->set_authorizer(ids_);
     for (const auto& [protocol, direction] : r.endpoints) unregister_endpoint(protocol, direction);
     plugin_routes_.remove_plugin(plugin_id);
-    if (host_api_) host_api_->revoke_settings(plugin_id);
+    if (host_api_) host_api_->revoke_plugin(plugin_id);
 }
 
 bool Engine::register_plugin_route(const std::string& plugin_id, const std::string& method,

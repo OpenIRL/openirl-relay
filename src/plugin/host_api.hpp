@@ -53,6 +53,12 @@ public:
         std::function<bool(const std::string& plugin_id,
                            const std::optional<std::string>& document)>
             on_settings_store;
+        // A plugin's own event (events_open/emit_event), validated before the
+        // call; the id is the one the handle is bound to. Unset: events_open
+        // returns NULL.
+        std::function<void(const std::string& plugin_id, const std::string& type,
+                           std::int64_t stream_id, const std::string& data_json)>
+            on_emit_event;
     };
 
     HostApiBridge(core::StreamRegistry& registry,
@@ -64,24 +70,39 @@ public:
 
     const RelayHostApi* api() const { return &api_; }
 
-    // Invalidates the settings handle of an unloaded plugin; a reload opens a
-    // new one. Handle values are never reused.
-    void revoke_settings(const std::string& plugin_id);
+    // Invalidates the settings and event handles of an unloaded plugin; a
+    // reload opens new ones. Handle values are never reused.
+    void revoke_plugin(const std::string& plugin_id);
 
     // Largest settings document a plugin may store.
     static constexpr std::size_t kMaxSettingsBytes = std::size_t{1024} * 1024;
+    // Largest data a plugin event may carry.
+    static constexpr std::size_t kMaxEventDataBytes = std::size_t{8} * 1024;
 
 private:
     static HostApiBridge* instance_;
 
-    // Settings handles: random, never-reused tokens. The token is the only
+    // Per-plugin handles: random, never-reused tokens. The token is the only
     // thing a plugin holds; the plugin id it maps to is set by the host from
     // the init() scope and cannot be chosen by the plugin.
-    std::mutex settings_mutex_;
-    std::map<std::uintptr_t, std::string> settings_handles_;      // live token -> plugin id
-    std::map<std::string, std::uintptr_t> settings_by_plugin_;    // plugin id -> live token
-    std::set<std::uintptr_t> settings_issued_;                    // every token ever issued
-    std::optional<std::string> settings_owner(RelaySettings* handle);
+    class PluginHandles {
+    public:
+        explicit PluginHandles(const char* what) : what_(what) {}
+        // The plugin's live token, issued on first use.
+        std::uintptr_t issue(const std::string& plugin_id);
+        // The plugin a token belongs to; nullopt (logged) when unknown or revoked.
+        std::optional<std::string> owner(const void* handle);
+        void revoke(const std::string& plugin_id);
+
+    private:
+        const char* what_;
+        std::mutex mutex_;
+        std::map<std::uintptr_t, std::string> by_token_;  // live token -> plugin id
+        std::map<std::string, std::uintptr_t> by_plugin_; // plugin id -> live token
+        std::set<std::uintptr_t> issued_;                 // every token ever issued
+    };
+    PluginHandles settings_handles_{"settings"};
+    PluginHandles event_sources_{"events"};
 
     core::StreamRegistry& registry_;
     const std::map<std::string, std::string> config_;

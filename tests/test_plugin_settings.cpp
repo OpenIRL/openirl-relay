@@ -138,7 +138,7 @@ TEST_F(SettingsFixture, UnloadRevokesTheHandleButKeepsTheDocument) {
     RelaySettings* old_handle = open_as(kPluginA);
     ASSERT_EQ(api->settings_store(old_handle, R"({"v":1})"), 0);
 
-    bridge->revoke_settings(kPluginA);
+    bridge->revoke_plugin(kPluginA);
     EXPECT_EQ(api->settings_load(old_handle), nullptr);
     EXPECT_NE(api->settings_store(old_handle, R"({"v":2})"), 0);
 
