@@ -24,6 +24,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The image ships the tz database (`tzdata`), so plugins can judge wall-clock
+  times in a named zone such as `Europe/Berlin`, daylight saving time
+  included.
 - Plugins can keep runtime settings: one JSON document per plugin, stored in
   the database and editable through the plugin's own management routes, e.g.
   from OpenIRL Console. A plugin reaches only its own document. Every change is
