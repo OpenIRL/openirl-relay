@@ -56,6 +56,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - SRT and SRTLA ask the admission filters (access control) in the handshake,
   for unknown keys too: a denied publisher or player is refused before its
   connection exists, and a filter sees every attempt, a guessed key included.
+- Every connection attempt is an event: `connection.accepted` when a
+  publisher or player gets in, `connection.refused` with the reason
+  (`unknown_key`, `denied`, `busy`, `not_live`, `malformed`, `latency`) when
+  not, both with the client's IP and never the key. Refusals are delivered
+  from a bounded queue, so a flood of attempts cannot slow the Relay down.
 
 ### Fixed
 

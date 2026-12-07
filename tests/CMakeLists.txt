@@ -22,6 +22,7 @@ add_executable(relay_tests
   test_util.cpp
   test_process.cpp
   test_srt_e2e.cpp
+  test_connection_events.cpp
 )
 target_link_libraries(relay_tests PRIVATE relay_core GTest::gtest_main)
 target_compile_options(relay_tests PRIVATE ${RELAY_WARNINGS})

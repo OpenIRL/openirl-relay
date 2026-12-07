@@ -112,7 +112,10 @@ TEST(StreamRegistryObservers, LifecycleAndStatsSamples) {
 
     auto acquired = registry.acquire_ingest("live_a", "test://peer");
     ASSERT_TRUE(acquired.stream);
-    EXPECT_EQ(obs->seen(), std::vector<std::string>{"stream.online -#1 live_a {}"});
+    EXPECT_EQ(obs->seen(),
+              (std::vector<std::string>{
+                  R"(connection.accepted -#1 live_a {"direction":"ingest","remote_addr":""})",
+                  "stream.online -#1 live_a {}"}));
 
     // A publisher stats update should surface as a sample on the next janitor
     // tick (1 s cadence).

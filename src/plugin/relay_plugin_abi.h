@@ -112,6 +112,16 @@ typedef struct RelayStatsSample {
  *   stream.online  {}                             a publisher attached
  *   stream.offline {"reason":"disconnected"|"kicked"}
  *                                                 the publisher left or was dropped
+ *   connection.accepted {"direction","remote_addr"}
+ *                                                 a publisher ("ingest") or player
+ *                                                 ("egress") got in; for a
+ *                                                 publisher before stream.online
+ *   connection.refused {"direction","reason","remote_addr"}
+ *                                                 an attempt was refused; reason:
+ *                                                 unknown_key, denied (an
+ *                                                 admission filter), busy,
+ *                                                 not_live, malformed, latency.
+ *                                                 stream_id 0 for an unknown key
  *   apikey.created {"id","name"}                  a management API key was made
  *   apikey.deleted {"id"}                         ... and revoked
  *   plugin.settings.updated {"plugin"}            a plugin stored its settings
@@ -123,6 +133,11 @@ typedef struct RelayStatsSample {
  * stream.updated also carries "changes": {"name":{"from","to"}} when it was
  * renamed and {"egress_keys":{"added","removed"}} (counts) when its player
  * keys changed; {} when nothing did.
+ *
+ * connection.refused reaches observers through a bounded queue on a thread of
+ * its own (a client can cause it at will): it may overtake or trail other
+ * events, and under a flood of attempts some are dropped. remote_addr is the
+ * client's IP alone, "" when the adapter supplied none.
  *
  * New types and new data fields may appear in later releases without an ABI
  * change: ignore what you do not know. data_json never holds a key or another

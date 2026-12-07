@@ -320,3 +320,39 @@ TEST(SrtEndToEnd, AdmissionIsAskedOncePerConnection) {
               (std::vector<std::string>{"ingest live_a live_a " + id + " 127.0.0.1",
                                         "egress play_a live_a " + id + " 127.0.0.1"}));
 }
+
+namespace {
+
+struct RefusalLog : core::StreamObserver {
+    std::mutex mutex;
+    std::vector<std::string> refused;
+    void on_event(const core::Event& e) override {
+        if (e.type != "connection.refused") return;
+        std::lock_guard l(mutex);
+        refused.push_back(e.data_json);
+    }
+    std::vector<std::string> seen() {
+        std::lock_guard l(mutex);
+        return refused;
+    }
+};
+
+} // namespace
+
+// What a guesser does over SRT is an event too: the handshake reports it.
+TEST(SrtEndToEnd, RefusedHandshakesAreEvents) {
+    core::ObserverHub hub; // outlives the relay that reports to it
+    Relay relay;
+    auto log = std::make_shared<RefusalLog>();
+    hub.add(log);
+    relay.registry.set_observers(&hub);
+    SrtClient guesser;
+    EXPECT_FALSE(guesser.connect(relay.ingest_port, "live_nope"));
+    SrtClient wrong_mode;
+    EXPECT_FALSE(wrong_mode.connect(relay.egress_port, "#!::m=publish,r=live_a"));
+    ASSERT_TRUE(test::wait_until([&] { return log->seen().size() >= 2; }));
+    EXPECT_EQ(log->seen(),
+              (std::vector<std::string>{
+                  R"({"direction":"ingest","reason":"unknown_key","remote_addr":"127.0.0.1"})",
+                  R"({"direction":"egress","reason":"malformed","remote_addr":"127.0.0.1"})"}));
+}
