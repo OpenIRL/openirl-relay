@@ -406,3 +406,41 @@ TEST(PluginRouter, ARouteCanBeAddedAndReplacedWhileServing) {
     ASSERT_TRUE(reloaded);
     EXPECT_EQ(reloaded->body, "{\"reloaded\":true}");
 }
+
+// ---- rate-limit key ---------------------------------------------------------------
+
+namespace {
+httplib::Request request_from(const std::string& peer, const std::string& forwarded) {
+    httplib::Request req;
+    req.remote_addr = peer;
+    if (!forwarded.empty()) req.set_header("X-Forwarded-For", forwarded);
+    return req;
+}
+} // namespace
+
+TEST(CallerKey, BehindTheProxyTheLastForwardedElementCounts) {
+    // The proxy appends the address it saw; what comes before is the client's.
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "6.6.6.6, 203.0.113.7")), "203.0.113.7");
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "203.0.113.7")), "203.0.113.7");
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "2001:db8::1")), "2001:db8::1");
+}
+
+TEST(CallerKey, ForwardedHeaderFromAPublicPeerOrNoAddressIsIgnored) {
+    EXPECT_EQ(caller_key(request_from("198.51.100.1", "203.0.113.7")), "198.51.100.1");
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "")), "172.18.0.2");
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "1.2.3.4, not-an-ip")), "172.18.0.2");
+    EXPECT_EQ(caller_key(request_from("172.18.0.2", "1.2.3.4, " + std::string(100, '1'))),
+              "172.18.0.2");
+}
+
+TEST(RateLimiter, NewCallersShareABucketOnceTheTableIsFull) {
+    RateLimiter limiter(2);
+    for (std::size_t i = 0; i < RateLimiter::kMaxCallers; ++i)
+        ASSERT_TRUE(limiter.allow("caller-" + std::to_string(i)));
+    // Further callers land in one shared bucket.
+    EXPECT_TRUE(limiter.allow("late-1"));
+    EXPECT_TRUE(limiter.allow("late-2"));
+    EXPECT_FALSE(limiter.allow("late-3"));
+    // Callers already in the table keep their own bucket.
+    EXPECT_TRUE(limiter.allow("caller-0"));
+}

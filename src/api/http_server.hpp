@@ -39,6 +39,10 @@ inline constexpr std::size_t kWorkerStackBytes = 4 * 1024 * 1024;
 // Fixed-window per-caller rate limiter. A limit of 0 disables it.
 class RateLimiter {
 public:
+    // Callers tracked per window; beyond that, new callers share one bucket.
+    static constexpr std::size_t kMaxCallers = 10000;
+    static constexpr const char* kOverflowCaller = "*";
+
     explicit RateLimiter(int per_minute) : limit_(per_minute) {}
 
     bool allow(const std::string& caller);
@@ -54,6 +58,10 @@ private:
 // IPv4-mapped IPv6). Used to recognize calls arriving through the trusted
 // internal network / reverse proxy.
 bool is_private_address(std::string_view address);
+
+// The rate-limit key of a request: its peer address, or behind a reverse proxy
+// on the private network the last X-Forwarded-For element.
+std::string caller_key(const httplib::Request& req);
 
 class HttpServer {
 public:

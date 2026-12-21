@@ -40,6 +40,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   admitted on its key alone until the plugins had loaded. When a plugin with
   admission rules is unloaded (for example when the lease lapses), the relay
   now logs a warning that its rules are no longer enforced.
+- HTTP rate limit: behind the reverse proxy, the last `X-Forwarded-For`
+  element (the address the proxy saw) keys the bucket, and only when it is
+  an IP address. Before, the first element was used, which the client
+  chooses itself behind a proxy that appends to the header. The limiter
+  tracks at most 10000 callers per minute; further callers share one
+  bucket.
 
 ## [2.1.0] - 2026-12-08
 

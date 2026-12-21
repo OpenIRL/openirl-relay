@@ -31,7 +31,13 @@ bool RateLimiter::allow(const std::string& caller) {
         window_start_ = now;
         counts_.clear();
     }
-    return ++counts_[caller] <= limit_;
+    // Bounded table: once full, callers not in it yet share one bucket, so a
+    // flood of distinct keys cannot grow it without limit.
+    auto it = counts_.find(caller);
+    if (it == counts_.end())
+        it = counts_.size() < kMaxCallers ? counts_.emplace(caller, 0).first
+                                          : counts_.try_emplace(kOverflowCaller, 0).first;
+    return ++it->second <= limit_;
 }
 
 bool is_private_address(std::string_view address) {
@@ -84,25 +90,32 @@ bool is_private_address(std::string_view address) {
     return false;
 }
 
-namespace {
-
 // Rate-limit key: the direct peer — except when the request arrives through
 // the trusted internal network with an X-Forwarded-For (the reverse proxy),
-// where the original client keys the bucket. XFF from a non-private peer is
-// attacker-controlled and ignored.
+// where the client the proxy saw keys the bucket. That is the LAST element:
+// a proxy appends the address it received the request from, and everything
+// before it came from the client. XFF from a non-private peer is
+// attacker-controlled and ignored, and so is an element that is no address.
 std::string caller_key(const httplib::Request& req) {
     if (is_private_address(req.remote_addr)) {
         const std::string forwarded = req.get_header_value("X-Forwarded-For");
-        if (!forwarded.empty()) {
-            const auto comma = forwarded.find(',');
-            std::string first = forwarded.substr(0, comma);
-            while (!first.empty() && first.front() == ' ') first.erase(first.begin());
-            while (!first.empty() && first.back() == ' ') first.pop_back();
-            if (!first.empty()) return first;
-        }
+        const auto comma = forwarded.rfind(',');
+        std::string_view last(forwarded);
+        if (comma != std::string::npos) last.remove_prefix(comma + 1);
+        while (!last.empty() && (last.front() == ' ' || last.front() == '\t')) last.remove_prefix(1);
+        while (!last.empty() && (last.back() == ' ' || last.back() == '\t')) last.remove_suffix(1);
+        // An IPv4 or IPv6 address: at most 45 characters of hex digits, '.' and ':'.
+        const bool address = !last.empty() && last.size() <= 45 &&
+                             std::all_of(last.begin(), last.end(), [](char c) {
+                                 return std::isxdigit(static_cast<unsigned char>(c)) ||
+                                        c == '.' || c == ':';
+                             });
+        if (address) return std::string(last);
     }
     return req.remote_addr;
 }
+
+namespace {
 
 // httplib's own pool runs its workers as std::thread, whose stack size cannot be
 // chosen. This one runs the same loop on threads with kWorkerStackBytes of stack.
