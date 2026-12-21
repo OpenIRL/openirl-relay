@@ -58,6 +58,8 @@ public:
     // One synchronous activation attempt (also used by the loop and tests).
     // Returns true when a lease was applied.
     bool activate_once();
+    // activate_once(), with any exception counted as a failed attempt.
+    bool try_activate();
 
 private:
     void run_loop();

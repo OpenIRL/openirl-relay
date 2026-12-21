@@ -20,7 +20,7 @@ class FakeEndpoint : public license::ActivationTransport {
 public:
     explicit FakeEndpoint(test::TestKeyPair* keys) : keys_(keys) {}
 
-    enum class Mode { kGrant, kDenyOverCap, kUnreachable, kGarbage };
+    enum class Mode { kGrant, kDenyOverCap, kUnreachable, kGarbage, kNumericKid, kSignedWrongTypes };
     Mode mode = Mode::kGrant;
     int requests = 0;
     util::Bytes plugin_key = util::random_bytes(32);
@@ -30,10 +30,17 @@ public:
         last_url = url;
         if (mode == Mode::kUnreachable) return std::nullopt;
         if (mode == Mode::kGarbage) return Response{500, "oops"};
+        if (mode == Mode::kNumericKid) return Response{200, R"({"payload":"x","sig":"y","kid":1})"};
 
         const json req = json::parse(body);
         const std::string nonce = req.value("fresh_nonce", "");
         const std::string license_id = req.value("license_id", "");
+        if (mode == Mode::kSignedWrongTypes) {
+            return Response{200, keys_->envelope(json{{"v", 1},
+                                                      {"kind", "lease"},
+                                                      {"license_id", 7},
+                                                      {"nonce", nonce}})};
+        }
         if (mode == Mode::kDenyOverCap) {
             return Response{403, keys_->envelope(json{{"v", 1},
                                                       {"kind", "denial"},
@@ -151,4 +158,19 @@ TEST(Activation, MalformedCredentialNeverCrashes) {
     EXPECT_EQ(f.endpoint->requests, 0); // never contacted
     EXPECT_FALSE(f.context->activation_status().activated);
     EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
+}
+
+// A response the verifier does not expect counts as a failed attempt; the
+// relay keeps running the free base.
+TEST(Activation, UnexpectedResponsesNeverCrash) {
+    for (const auto mode : {FakeEndpoint::Mode::kNumericKid, FakeEndpoint::Mode::kSignedWrongTypes}) {
+        Fixture f;
+        auto mgr = f.make_manager();
+        f.endpoint->mode = mode;
+        mgr->start(f.credential(), "file");
+        ASSERT_TRUE(test::wait_until([&] { return f.endpoint->requests >= 1; }));
+        mgr->stop();
+        EXPECT_FALSE(f.context->activation_status().activated);
+        EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
+    }
 }

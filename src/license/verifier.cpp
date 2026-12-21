@@ -32,7 +32,12 @@ std::optional<std::string> Verifier::verify_envelope(const std::string& envelope
     if (env.is_discarded() || !env.is_object()) return std::nullopt;
     if (!env.contains("payload") || !env.contains("sig")) return std::nullopt;
     if (!env["payload"].is_string() || !env["sig"].is_string()) return std::nullopt;
-    const std::string kid = env.value("kid", "");
+    // Read before the signature is checked: every field is untrusted here.
+    std::string kid;
+    if (env.contains("kid")) {
+        if (!env["kid"].is_string()) return std::nullopt;
+        kid = env["kid"].get<std::string>();
+    }
 
     const auto payload = util::base64url_decode(env["payload"].get<std::string>());
     const auto sig = util::base64url_decode(env["sig"].get<std::string>());

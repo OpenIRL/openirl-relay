@@ -100,7 +100,12 @@ void ActivationManager::start(const std::string& credential_envelope,
         return;
     }
 
-    auto result = verifier_.verify_credential(credential_envelope, std::time(nullptr));
+    std::variant<Credential, VerifyError> result = VerifyError{"malformed", ""};
+    try {
+        result = verifier_.verify_credential(credential_envelope, std::time(nullptr));
+    } catch (const std::exception& e) {
+        result = VerifyError{"malformed", e.what()};
+    }
     if (auto* err = std::get_if<VerifyError>(&result)) {
         // A malformed credential never crashes the relay — free base + log.
         logger->error("credential rejected ({}): {} — running the free base", err->reason,
@@ -187,12 +192,23 @@ bool ActivationManager::activate_once() {
     return true;
 }
 
+bool ActivationManager::try_activate() {
+    // A response the verifier does not expect must not end the relay: it
+    // counts as a failed attempt, retried with backoff like any other.
+    try {
+        return activate_once();
+    } catch (const std::exception& e) {
+        log::for_component("license")->warn("activation attempt failed: {}", e.what());
+        return false;
+    }
+}
+
 void ActivationManager::run_loop() {
     auto logger = log::for_component("license");
     std::chrono::seconds backoff(15);
     constexpr std::chrono::seconds kMaxBackoff(300);
 
-    bool had_lease = activate_once();
+    bool had_lease = try_activate();
     if (!had_lease && context_->activation_status().last_error.empty())
         context_->drop_lease("unreachable");
 
@@ -221,7 +237,7 @@ void ActivationManager::run_loop() {
             if (on_change_) on_change_();
         }
 
-        if (activate_once()) {
+        if (try_activate()) {
             backoff = std::chrono::seconds(15);
         } else {
             backoff = std::min(backoff * 2, kMaxBackoff);

@@ -30,6 +30,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Logs name a stream and a player key by id instead of by key. Before, the
   SRT adapters and the stream registry wrote ingest and player keys to the
   log at `info`.
+- License activation: an unexpected activation response counts as a failed
+  attempt and is retried. Before, an envelope with a non-string `kid`, or a
+  signed payload with a field of the wrong type, ended the process at every
+  start.
 
 ## [2.1.0] - 2026-12-08
 

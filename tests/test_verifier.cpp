@@ -144,3 +144,15 @@ TEST(Verifier, NoTrustedKeysNeverVerifies) {
     EXPECT_TRUE(std::holds_alternative<license::VerifyError>(
         verifier.verify_credential(env, now)));
 }
+
+TEST(Verifier, NonStringKidIsRejectedWithoutThrowing) {
+    test::TestKeyPair keys;
+    license::Verifier verifier({keys.trusted()});
+    const std::time_t now = std::time(nullptr);
+    json env = json::parse(keys.envelope(test::credential_payload("lic-1", kEntitlements, now)));
+    env["kid"] = 1;
+    std::variant<license::Credential, license::VerifyError> result = license::VerifyError{};
+    EXPECT_NO_THROW(result = verifier.verify_credential(env.dump(), now));
+    EXPECT_NE(std::get_if<license::VerifyError>(&result), nullptr);
+    EXPECT_NO_THROW(verifier.verify_denial(R"({"payload":"x","sig":"y","kid":1})", "lic-1"));
+}
