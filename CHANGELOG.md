@@ -46,6 +46,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   chooses itself behind a proxy that appends to the header. The limiter
   tracks at most 10000 callers per minute; further callers share one
   bucket.
+- SRT: a player whose key is revoked while it connects is dropped. Before,
+  one that registered just after the revoke sweep kept playing until it
+  disconnected.
 
 ## [2.1.0] - 2026-12-08
 

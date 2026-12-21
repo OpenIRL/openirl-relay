@@ -144,8 +144,19 @@ void SrtEgressAdapter::accept_loop() {
         const std::string who = fmt::format("{} (stream {}, player key {})", peer_address(sock),
                                             acquired.stream->stream_id(),
                                             acquired.player_key_id);
-        logger->info("player {} connected", who);
         auto consumer = acquired.stream->open_consumer(normalized->key);
+        // A key revoked after acquire_egress() but before the consumer existed
+        // was missed by the revoke sweep: check it again now that it does. The
+        // management API removes a key before it sweeps, so one of the two
+        // catches every player.
+        if (!registry_.authorizer()->authorize_egress(normalized->key).allowed) {
+            logger->info("dropping player {}: key revoked", who);
+            consumer.reset();
+            release_player(normalized->key);
+            srt_close(sock);
+            continue;
+        }
+        logger->info("player {} connected", who);
         bool started = true;
         {
             std::lock_guard lock(mutex_);
