@@ -14,8 +14,11 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace relay::test {
 
@@ -28,6 +31,25 @@ inline bool wait_until(const std::function<bool()>& pred,
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     return true;
+}
+
+// One MPEG-TS packet that starts a video PES with this PTS (90 kHz).
+inline std::shared_ptr<const std::vector<std::uint8_t>> ts_payload(std::int64_t pts) {
+    const auto bits = [pts](int shift, int mask) {
+        return static_cast<std::uint8_t>((pts >> shift) & mask);
+    };
+    std::vector<std::uint8_t> p = {
+        0x47, 0x41, 0x00, 0x10,                         // PID 0x100, start, payload only
+        0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, // PES header with a PTS
+        0x05,
+        static_cast<std::uint8_t>(0x21 | (bits(30, 0x07) << 1)),
+        bits(22, 0xFF),
+        static_cast<std::uint8_t>(0x01 | (bits(15, 0x7F) << 1)),
+        bits(7, 0xFF),
+        static_cast<std::uint8_t>(0x01 | (bits(0, 0x7F) << 1)),
+    };
+    p.resize(188, 0xFF);
+    return std::make_shared<const std::vector<std::uint8_t>>(std::move(p));
 }
 
 struct TestKeyPair {

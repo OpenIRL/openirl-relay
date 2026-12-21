@@ -198,6 +198,105 @@ TEST(StreamRegistry, PublisherReconnectWithinGraceKeepsStream) {
     reg.release_ingest(again.stream);
 }
 
+namespace {
+
+constexpr std::int64_t kSecond = 90000; // MPEG-TS clock ticks
+
+core::StreamRegistry::Options grace_opts() {
+    auto o = fast_opts();
+    o.publisher_exit_delay_s = 60;
+    o.idle_timeout_s = 60;
+    return o;
+}
+
+} // namespace
+
+// An encoder that restarts begins its timestamps anew. A player that stays
+// connected across that jump stutters, so its connection has to end.
+TEST(StreamRegistry, RestartedPublisherEndsThePlayersOfTheOldTimeline) {
+    core::StreamRegistry reg(grace_opts(), make_ids());
+    auto first = reg.acquire_ingest("live_a", "pub");
+    ASSERT_NE(first.stream, nullptr);
+    auto player = first.stream->open_consumer("play_a");
+    auto tap = first.stream->open_tap();
+    first.stream->push(test::ts_payload(100 * kSecond));
+    ASSERT_TRUE(player->next(1000ms).has_value());
+    ASSERT_TRUE(tap->next(1000ms).has_value());
+    reg.release_ingest(first.stream);
+
+    auto again = reg.acquire_ingest("live_a", "pub-restarted");
+    ASSERT_NE(again.stream, nullptr);
+    EXPECT_FALSE(player->ended()); // not known yet: no timestamp so far
+    auto joined = again.stream->open_consumer("play_a");
+    again.stream->push(test::ts_payload(1 * kSecond));
+
+    EXPECT_TRUE(player->ended());
+    EXPECT_FALSE(player->next(10ms).has_value()); // nothing of the new timeline
+    EXPECT_FALSE(player->revoked());              // its key is still good
+    // Whoever joined the new publisher, and a plugin's tap, stay.
+    EXPECT_FALSE(joined->ended());
+    EXPECT_TRUE(joined->next(1000ms).has_value());
+    EXPECT_FALSE(tap->ended());
+    EXPECT_TRUE(tap->next(1000ms).has_value());
+    reg.release_ingest(again.stream);
+}
+
+TEST(StreamRegistry, PublisherAheadOfTheTimePassedEndsThePlayers) {
+    core::StreamRegistry reg(grace_opts(), make_ids());
+    auto first = reg.acquire_ingest("live_a", "pub");
+    auto player = first.stream->open_consumer("play_a");
+    first.stream->push(test::ts_payload(100 * kSecond));
+    reg.release_ingest(first.stream);
+
+    auto again = reg.acquire_ingest("live_a", "pub-restarted");
+    again.stream->push(test::ts_payload(5000 * kSecond));
+    EXPECT_TRUE(player->ended());
+    reg.release_ingest(again.stream);
+}
+
+// The encoder kept running and only its connection broke: players ride it out.
+TEST(StreamRegistry, ReconnectOnTheSameTimelineKeepsThePlayers) {
+    core::StreamRegistry reg(grace_opts(), make_ids());
+    auto first = reg.acquire_ingest("live_a", "pub");
+    auto player = first.stream->open_consumer("play_a");
+    first.stream->push(test::ts_payload(100 * kSecond));
+    reg.release_ingest(first.stream);
+
+    auto again = reg.acquire_ingest("live_a", "pub-reconnected");
+    again.stream->push(test::ts_payload(100 * kSecond + kSecond / 2));
+    EXPECT_FALSE(player->ended());
+    // Only the first timestamp after a reconnect is judged.
+    again.stream->push(test::ts_payload(1 * kSecond));
+    EXPECT_FALSE(player->ended());
+    reg.release_ingest(again.stream);
+}
+
+TEST(StreamRegistry, ReconnectAcrossTheTimestampWrapKeepsThePlayers) {
+    core::StreamRegistry reg(grace_opts(), make_ids());
+    auto first = reg.acquire_ingest("live_a", "pub");
+    auto player = first.stream->open_consumer("play_a");
+    first.stream->push(test::ts_payload((std::int64_t{1} << 33) - kSecond / 4));
+    reg.release_ingest(first.stream);
+
+    auto again = reg.acquire_ingest("live_a", "pub-reconnected");
+    again.stream->push(test::ts_payload(kSecond / 4));
+    EXPECT_FALSE(player->ended());
+    reg.release_ingest(again.stream);
+}
+
+TEST(StreamRegistry, ReconnectWithoutTimestampsKeepsThePlayers) {
+    core::StreamRegistry reg(grace_opts(), make_ids());
+    auto first = reg.acquire_ingest("live_a", "pub");
+    auto player = first.stream->open_consumer("play_a");
+    first.stream->push(std::make_shared<std::vector<std::uint8_t>>(188, 0x47));
+    reg.release_ingest(first.stream);
+
+    auto again = reg.acquire_ingest("live_a", "pub-reconnected");
+    again.stream->push(std::make_shared<std::vector<std::uint8_t>>(100, 0x00));
+    EXPECT_FALSE(player->ended());
+    reg.release_ingest(again.stream);
+}
+
 TEST(StreamRegistry, RevokeEgressDropsLivePlayer) {
     core::StreamRegistry reg(fast_opts(), make_ids());
     auto ingest = reg.acquire_ingest("live_a", "pub");

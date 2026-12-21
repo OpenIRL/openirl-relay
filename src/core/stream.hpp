@@ -38,17 +38,23 @@ public:
     std::uint64_t lag_events() const { return lag_events_.load(std::memory_order_relaxed); }
 
     const std::string& egress_key() const { return egress_key_; }
+    // The publisher came back on a new timeline: this player has to connect
+    // again to follow it. Like a revocation, but its key stays good.
+    void end() { ended_.store(true, std::memory_order_release); }
     // Key withdrawn while connected: next() yields nothing and ended() is true.
     void revoke() { revoked_.store(true, std::memory_order_release); }
     bool revoked() const { return revoked_.load(std::memory_order_acquire); }
     bool tap() const { return tap_; }
+    std::uint64_t start_offset() const { return start_offset_; }
 
 private:
     std::shared_ptr<Stream> stream_;
+    const std::uint64_t start_offset_;
     std::uint64_t cursor_;
     const std::string egress_key_;
     const bool tap_;
     std::atomic<bool> revoked_{false};
+    std::atomic<bool> ended_{false};
     std::atomic<std::uint64_t> lag_events_{0};
 };
 
@@ -68,6 +74,9 @@ public:
     bool detach_producer();
     bool has_producer() const { return producer_attached_.load(std::memory_order_acquire); }
 
+    // Ends the players of the previous publisher when this one does not carry
+    // on its timestamps (its encoder restarted): a player fed across such a
+    // jump stutters until it connects again. Taps stay.
     void push(std::shared_ptr<const std::vector<std::uint8_t>> payload);
 
     // --- consumer side ---
@@ -96,6 +105,8 @@ public:
 private:
     friend class Consumer;
 
+    void follow_timeline(std::int64_t timestamp);
+
     const std::string ingest_key_;
     const std::int64_t stream_id_;
     media::RingBuffer ring_;
@@ -109,6 +120,13 @@ private:
     std::optional<PublisherStats> stats_;
     util::MonoTime last_activity_;
     std::optional<util::MonoTime> producer_left_at_;
+
+    // The latest media timestamp and when it arrived.
+    std::optional<std::int64_t> last_timestamp_;
+    util::MonoTime last_timestamp_at_;
+    // Set from a reconnect to its first timestamp: the ring offset the new
+    // publisher started at.
+    std::optional<std::uint64_t> resumed_at_;
 };
 
 } // namespace relay::core

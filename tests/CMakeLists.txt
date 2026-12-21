@@ -3,6 +3,7 @@
 
 add_executable(relay_tests
   test_streamid.cpp
+  test_mpegts.cpp
   test_ring_buffer.cpp
   test_registry.cpp
   test_config.cpp

@@ -3,6 +3,8 @@
 [server]
 worker_threads = 2
 ring_capacity_ms = 3000
+# Keep players connected this long after the publisher drops. If it comes back
+# with new timestamps (encoder restarted), players are dropped to reconnect.
 publisher_exit_delay_s = 10
 idle_timeout_s = 15
 
