@@ -50,6 +50,11 @@ public:
                       std::function<void()> on_entitlements_changed);
     ~ActivationManager();
 
+    // Called once per start(): after the first activation attempt (and the
+    // entitlement change it caused) has finished, or right away when there is
+    // no valid credential to activate. Set before start().
+    void set_first_attempt_hook(std::function<void()> hook) { first_attempt_ = std::move(hook); }
+
     // Load the credential (envelope JSON) and start the background loop.
     // Without a credential this is a no-op — the free base stays offline.
     void start(const std::string& credential_envelope, const std::string& source);
@@ -68,6 +73,7 @@ private:
     std::shared_ptr<LicenseContext> context_;
     std::unique_ptr<ActivationTransport> transport_;
     std::function<void()> on_change_;
+    std::function<void()> first_attempt_;
 
     std::optional<Credential> credential_;
 

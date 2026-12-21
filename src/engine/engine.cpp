@@ -255,6 +255,13 @@ void Engine::start(const CredentialInput& credential) {
         egress_adapters_.push_back(
             std::make_shared<protocols::srt::SrtEgressAdapter>(out_opts, *registry_));
     }
+    // With a credential, plugins may bring admission filters (access rules).
+    // Until the first activation attempt and the plugin scan are done, refuse
+    // every connection rather than admit it on its key alone.
+    if (!credential.envelope.empty()) {
+        admission_steps_ = 2;
+        registry_->hold_admission(true);
+    }
     for (auto& a : ingest_adapters_) a->start();
     for (auto& a : egress_adapters_) a->start();
 
@@ -302,8 +309,10 @@ void Engine::start(const CredentialInput& credential) {
     // --- license activation + plugin load ---------------------------------------
     // The free base (no credential) never contacts any server;
     // scan_and_load still runs so a lease-less start logs gated plugins once.
+    activation_->set_first_attempt_hook([this] { admission_step_done(); });
     activation_->start(credential.envelope, credential.source);
     plugins_->scan_and_load(config_.plugins.dir, config_.plugins.allow);
+    admission_step_done();
 
     started_ = true;
     logger->info("{} {} up — SRT ingest udp/{}, SRT egress udp/{}, SRTLA {}",
@@ -334,6 +343,17 @@ void Engine::stop() {
     log::for_component("engine")->info("shut down");
 }
 
+void Engine::admission_step_done() {
+    // Only counts while a hold is pending; without a credential there is none.
+    int left = admission_steps_.load();
+    while (left > 0 && !admission_steps_.compare_exchange_weak(left, left - 1)) {
+    }
+    if (left == 1) {
+        registry_->hold_admission(false);
+        log::for_component("engine")->info("plugins loaded — accepting connections");
+    }
+}
+
 void Engine::unregister_endpoint(const std::string& protocol, const std::string& direction) {
     std::lock_guard lock(endpoints_mutex_);
     std::erase_if(endpoints_.protocols, [&](const core::PublicEndpoint& e) {
@@ -360,6 +380,9 @@ void Engine::release_plugin(const std::string& plugin_id) {
     for (auto& a : r.ingest) a->stop();
     for (auto& a : r.egress) a->stop();
     for (auto& o : r.observers) observers_.remove(o);
+    if (!r.filters.empty())
+        log::for_component("engine")->warn(
+            "plugin {} unloaded: its admission rules are no longer enforced", plugin_id);
     for (auto& f : r.filters) registry_->remove_admission_filter(f);
     if (r.authorizer && registry_->authorizer() == r.authorizer) registry_->set_authorizer(ids_);
     for (const auto& [protocol, direction] : r.endpoints) unregister_endpoint(protocol, direction);

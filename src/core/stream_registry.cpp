@@ -73,6 +73,7 @@ void StreamRegistry::remove_admission_filter(const std::shared_ptr<AdmissionFilt
 bool StreamRegistry::admit(const std::string& direction, const std::string& key,
                            std::int64_t stream_id, std::int64_t player_key_id,
                            const std::string& ingest_key, const std::string& remote_addr) {
+    if (admission_held_.load()) return false;
     std::vector<std::shared_ptr<AdmissionFilter>> filters;
     {
         std::lock_guard lock(mutex_);

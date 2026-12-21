@@ -25,6 +25,7 @@
 #include "plugin/host_api.hpp"
 #include "plugin/plugin_host.hpp"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -112,6 +113,9 @@ private:
     std::unique_ptr<api::StatsController> stats_;
 
     bool started_ = false;
+    // Steps left before admission opens (see StreamRegistry::hold_admission).
+    std::atomic<int> admission_steps_{0};
+    void admission_step_done();
 };
 
 } // namespace relay::engine

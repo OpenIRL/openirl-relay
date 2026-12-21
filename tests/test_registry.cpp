@@ -327,3 +327,17 @@ TEST(StreamRegistryRaces, AcquireNeverAttachesToAKickedStream) {
     EXPECT_GT(check.acquired.load(), 0);
     EXPECT_EQ(check.orphaned.load(), 0);
 }
+
+TEST(StreamRegistry, HeldAdmissionRefusesEveryConnectionUntilReleased) {
+    core::StreamRegistry reg(fast_opts(), make_ids());
+    reg.hold_admission(true);
+    EXPECT_EQ(reg.screen_ingest("live_a", "10.0.0.1"), core::StreamRegistry::Screen::kRefused);
+    EXPECT_FALSE(reg.acquire_ingest("live_a", "pub").stream);
+
+    reg.hold_admission(false);
+    EXPECT_EQ(reg.screen_ingest("live_a", "10.0.0.1"), core::StreamRegistry::Screen::kAdmitted);
+    auto pub = reg.acquire_ingest("live_a", "pub");
+    ASSERT_TRUE(pub.stream);
+    EXPECT_EQ(reg.screen_egress("play_a", "10.0.0.2"), core::StreamRegistry::Screen::kAdmitted);
+    reg.release_ingest(pub.stream);
+}

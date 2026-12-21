@@ -63,6 +63,11 @@ public:
                std::int64_t player_key_id, const std::string& ingest_key,
                const std::string& remote_addr);
     void remove_admission_filter(const std::shared_ptr<AdmissionFilter>& filter);
+    // While held, admission refuses every connection. The engine holds it from
+    // the start of the listeners until the plugins that may bring admission
+    // filters have had their chance to load, so no connection gets in on its
+    // key alone in between.
+    void hold_admission(bool held) { admission_held_.store(held); }
 
     // Publisher path: authorize the ingest key, get-or-create the live
     // Stream, attach the producer. Fail closed on unknown keys; reject a
@@ -147,6 +152,7 @@ private:
     // Read by the janitor and the refusal queue threads too.
     std::atomic<ObserverHub*> observers_{nullptr};
     std::vector<std::shared_ptr<AdmissionFilter>> admission_;
+    std::atomic<bool> admission_held_{false};
 
     // Refusals on their way to the observers; first to go on destruction.
     std::unique_ptr<EventQueue> refusals_;

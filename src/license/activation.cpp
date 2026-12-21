@@ -97,6 +97,7 @@ void ActivationManager::start(const std::string& credential_envelope,
     auto logger = log::for_component("license");
     if (credential_envelope.empty()) {
         logger->info("no credential configured — running the free base (no activation)");
+        if (first_attempt_) first_attempt_();
         return;
     }
 
@@ -111,6 +112,7 @@ void ActivationManager::start(const std::string& credential_envelope,
         logger->error("credential rejected ({}): {} — running the free base", err->reason,
                       err->detail);
         context_->drop_lease(err->reason == "expired" ? "expired" : "invalid_credential");
+        if (first_attempt_) first_attempt_();
         return;
     }
     credential_ = std::get<Credential>(result);
@@ -211,6 +213,7 @@ void ActivationManager::run_loop() {
     bool had_lease = try_activate();
     if (!had_lease && context_->activation_status().last_error.empty())
         context_->drop_lease("unreachable");
+    if (first_attempt_) first_attempt_();
 
     std::unique_lock lock(mutex_);
     while (!stopping_) {

@@ -34,6 +34,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   attempt and is retried. Before, an envelope with a non-string `kid`, or a
   signed payload with a field of the wrong type, ended the process at every
   start.
+- With a license credential installed, connections are refused from the
+  start of the listeners until the first activation attempt and the plugin
+  scan are done. Before, a client that an access rule would block was
+  admitted on its key alone until the plugins had loaded. When a plugin with
+  admission rules is unloaded (for example when the lease lapses), the relay
+  now logs a warning that its rules are no longer enforced.
 
 ## [2.1.0] - 2026-12-08
 

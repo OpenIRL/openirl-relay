@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+
 using namespace relay;
 using nlohmann::json;
 
@@ -172,5 +174,43 @@ TEST(Activation, UnexpectedResponsesNeverCrash) {
         mgr->stop();
         EXPECT_FALSE(f.context->activation_status().activated);
         EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
+    }
+}
+
+// The engine opens admission once the first attempt is done: the hook fires
+// exactly once, whatever the outcome.
+TEST(Activation, FirstAttemptHookFiresOnceForEveryOutcome) {
+    {
+        Fixture f;
+        auto mgr = f.make_manager();
+        int calls = 0;
+        mgr->set_first_attempt_hook([&] { ++calls; });
+        mgr->start("", "none");
+        EXPECT_EQ(calls, 1);
+    }
+    {
+        Fixture f;
+        auto mgr = f.make_manager();
+        int calls = 0;
+        mgr->set_first_attempt_hook([&] { ++calls; });
+        mgr->start("this is not json", "file");
+        EXPECT_EQ(calls, 1);
+    }
+    for (const auto mode : {FakeEndpoint::Mode::kGrant, FakeEndpoint::Mode::kUnreachable}) {
+        Fixture f;
+        auto mgr = f.make_manager();
+        f.endpoint->mode = mode;
+        std::atomic<int> calls{0};
+        std::atomic<bool> activated_first{false};
+        mgr->set_first_attempt_hook([&] {
+            activated_first = f.context->activation_status().activated;
+            ++calls;
+        });
+        mgr->start(f.credential(), "file");
+        ASSERT_TRUE(test::wait_until([&] { return calls.load() == 1; }));
+        mgr->stop();
+        EXPECT_EQ(calls.load(), 1);
+        // A granted lease (and its entitlement change) is in place before the hook.
+        EXPECT_EQ(activated_first.load(), mode == FakeEndpoint::Mode::kGrant);
     }
 }
