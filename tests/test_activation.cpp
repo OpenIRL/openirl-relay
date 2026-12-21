@@ -24,7 +24,7 @@ public:
 
     enum class Mode { kGrant, kDenyOverCap, kUnreachable, kGarbage, kNumericKid, kSignedWrongTypes };
     Mode mode = Mode::kGrant;
-    int requests = 0;
+    std::atomic<int> requests{0};
     util::Bytes plugin_key = util::random_bytes(32);
 
     std::optional<Response> post(const std::string& url, const std::string& body) override {
@@ -88,7 +88,7 @@ TEST(Activation, FreeBaseWithoutCredentialNeverCallsOut) {
     auto mgr = f.make_manager();
     mgr->start("", "");
     mgr->stop();
-    EXPECT_EQ(f.endpoint->requests, 0);
+    EXPECT_EQ(f.endpoint->requests.load(), 0);
     EXPECT_FALSE(f.context->activation_status().credential_present);
     // Base entitlements still present.
     EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
@@ -103,7 +103,7 @@ TEST(Activation, GrantAppliesLeaseEntitlementsAndPluginKeys) {
     mgr->start(f.credential(), "file");
     mgr->stop();
 
-    EXPECT_GE(f.endpoint->requests, 1);
+    EXPECT_GE(f.endpoint->requests.load(), 1);
     // The URL comes from the baked-in build_info endpoint (no runtime override).
     EXPECT_EQ(f.endpoint->last_url, std::string(build_info::kActivationUrl));
 
@@ -129,7 +129,7 @@ TEST(Activation, OverCapDenialDropsToBase) {
                                         std::move(transport), [] {});
         mgr2.start(f.credential(), "file");
         mgr2.stop();
-        EXPECT_GE(raw->requests, 1);
+        EXPECT_GE(raw->requests.load(), 1);
     }
     const auto status = f.context->activation_status();
     EXPECT_TRUE(status.credential_present);
@@ -157,7 +157,7 @@ TEST(Activation, MalformedCredentialNeverCrashes) {
     auto mgr = f.make_manager();
     mgr->start("this is not json", "file");
     mgr->stop();
-    EXPECT_EQ(f.endpoint->requests, 0); // never contacted
+    EXPECT_EQ(f.endpoint->requests.load(), 0); // never contacted
     EXPECT_FALSE(f.context->activation_status().activated);
     EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
 }
@@ -170,7 +170,7 @@ TEST(Activation, UnexpectedResponsesNeverCrash) {
         auto mgr = f.make_manager();
         f.endpoint->mode = mode;
         mgr->start(f.credential(), "file");
-        ASSERT_TRUE(test::wait_until([&] { return f.endpoint->requests >= 1; }));
+        ASSERT_TRUE(test::wait_until([&] { return f.endpoint->requests.load() >= 1; }));
         mgr->stop();
         EXPECT_FALSE(f.context->activation_status().activated);
         EXPECT_TRUE(f.context->has("openirl.ingest.srt"));
