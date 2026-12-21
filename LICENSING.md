@@ -44,7 +44,9 @@ third parties as a hosted or managed service.
 What this means in practice:
 
 1. The enforcement code is public and auditable. Its only network call is the
-   activation request to the `activation_url` of a credential you install.
+   activation request, sent only when you install a credential, to the
+   activation endpoint built into the release. `GET /api/v1/license` shows
+   it.
    There is no telemetry.
 2. Without a credential, Relay runs with all base features and contacts no
    server.
