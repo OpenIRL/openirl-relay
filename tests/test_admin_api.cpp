@@ -54,7 +54,9 @@ TEST(AdminApiAuth, WrongSchemeIs401) {
 
 TEST(AdminApiAuth, EmptyBearerIs401) {
     MgmtListener mgmt;
-    auto res = mgmt.get_with("/api/v1/streams", {{"Authorization", "Bearer "}});
+    // "Bearer " reaches the server trimmed to "Bearer"; httplib clients refuse to
+    // send a header value with trailing whitespace.
+    auto res = mgmt.get_with("/api/v1/streams", {{"Authorization", "Bearer"}});
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 401);
 }

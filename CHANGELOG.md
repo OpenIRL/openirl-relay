@@ -17,6 +17,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   public listener answers anything but `GET` and `HEAD` with `405` before a
   body is read. Before, any body was read into memory in full.
 - Management API: `/health` is open for `GET` and `HEAD` only.
+- cpp-httplib is updated from 0.18.3 to 0.72.0, which contains the fixes for
+  published advisories against the versions in between.
 
 ## [2.1.0] - 2026-12-08
 

@@ -55,7 +55,7 @@ FetchContent_Declare(tomlplusplus
   URL https://github.com/marzer/tomlplusplus/archive/refs/tags/v3.4.0.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_Declare(httplib
-  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.18.3.tar.gz
+  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.72.0.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 
 FetchContent_MakeAvailable(spdlog nlohmann_json tomlplusplus httplib)
