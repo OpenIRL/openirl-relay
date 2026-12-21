@@ -29,6 +29,7 @@ struct AcquireIngestResult {
 struct AcquireEgressResult {
     std::shared_ptr<Stream> stream;
     DenyReason reason = DenyReason::kNotFound;
+    std::int64_t player_key_id = 0; // the player key's id; 0 when the backend has none
 };
 
 class StreamRegistry {

@@ -6,8 +6,10 @@
 #include "protocols/srt/srt_ingest.hpp"
 
 #include "test_support.hpp"
+#include "util/log.hpp"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -16,6 +18,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -401,4 +404,40 @@ TEST(SrtEndToEnd, StreamAndTotalPlayerLimitsRefuseTheNextPlayer) {
         EXPECT_TRUE(a.connected());
         EXPECT_TRUE(b.connected());
     }
+}
+
+// Keys are credentials: a publisher and a player coming and going log the
+// stream and the player key by id, never the keys.
+TEST(SrtEndToEnd, KeysStayOutOfTheLog) {
+    std::ostringstream out;
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(out);
+    std::vector<std::shared_ptr<spdlog::logger>> loggers;
+    for (const char* name : {"srt-ingest", "srt-egress", "registry"}) {
+        auto logger = log::for_component(name);
+        logger->sinks().push_back(sink);
+        loggers.push_back(logger);
+    }
+    {
+        Relay relay;
+        auto publisher = std::make_unique<SrtClient>();
+        ASSERT_TRUE(publisher->connect(relay.ingest_port, "live_a"));
+        ASSERT_TRUE(relay.live("live_a"));
+        auto player = std::make_unique<SrtClient>();
+        ASSERT_TRUE(player->connect(relay.egress_port, "play_a"));
+        ASSERT_TRUE(test::wait_until(
+            [&] { return relay.registry.find_live("live_a")->consumer_count() == 1; }));
+        EXPECT_EQ(relay.registry.revoke_egress("play_a"), 1);
+        player.reset();
+        publisher.reset();
+        ASSERT_TRUE(test::wait_until([&] {
+            auto s = relay.registry.find_live("live_a");
+            return !s || !s->has_producer();
+        }, 5s));
+    }
+    for (auto& logger : loggers) logger->sinks().pop_back();
+
+    const std::string text = out.str();
+    EXPECT_NE(text.find("connected"), std::string::npos) << text;
+    EXPECT_EQ(text.find("live_a"), std::string::npos) << text;
+    EXPECT_EQ(text.find("play_a"), std::string::npos) << text;
 }

@@ -126,8 +126,8 @@ void SrtEgressAdapter::accept_loop() {
         if (!acquired.stream) {
             // Players retrying an offline stream or a revoked key are expected
             // — keep that off the default log level.
-            logger->debug("rejecting player {} for key '{}': {}", peer_address(sock),
-                          normalized->key, core::deny_reason_name(acquired.reason));
+            logger->debug("rejecting player {}: {}", peer_address(sock),
+                          core::deny_reason_name(acquired.reason));
             srt_close(sock);
             continue;
         }
@@ -140,8 +140,11 @@ void SrtEgressAdapter::accept_loop() {
             continue;
         }
 
-        logger->info("player {} connected (key '{}', stream '{}')", peer_address(sock),
-                     normalized->key, acquired.stream->ingest_key());
+        // Keys are credentials: logs name the stream and the player key by id.
+        const std::string who = fmt::format("{} (stream {}, player key {})", peer_address(sock),
+                                            acquired.stream->stream_id(),
+                                            acquired.player_key_id);
+        logger->info("player {} connected", who);
         auto consumer = acquired.stream->open_consumer(normalized->key);
         bool started = true;
         {
@@ -150,13 +153,12 @@ void SrtEgressAdapter::accept_loop() {
             reap_finished_locked();
             try {
                 conn_threads_.emplace_back([this, sock, consumer = std::move(consumer),
-                                            key = normalized->key]() mutable {
-                    connection_loop(sock, std::move(consumer), std::move(key));
+                                            key = normalized->key, who]() mutable {
+                    connection_loop(sock, std::move(consumer), std::move(key), who);
                 });
             } catch (const std::system_error& e) {
                 // Out of threads: refuse this player, keep serving the others.
-                logger->error("dropping player {}: no thread for it ({})", peer_address(sock),
-                              e.what());
+                logger->error("dropping player {}: no thread for it ({})", who, e.what());
                 active_.erase(sock);
                 started = false;
             }
@@ -201,14 +203,14 @@ void SrtEgressAdapter::release_player(const std::string& key) {
 
 void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
                                        std::unique_ptr<core::Consumer> consumer,
-                                       std::string egress_key) {
+                                       std::string egress_key, const std::string& who) {
     auto logger = log::for_component("srt-egress");
     std::uint64_t reported_lag = 0;
 
     for (;;) {
         if (stopping_.load()) break;
         if (consumer->revoked()) {
-            logger->info("dropping player '{}': key revoked", egress_key);
+            logger->info("dropping player {}: key revoked", who);
             break;
         }
         auto unit = consumer->next(kConsumerPoll);
@@ -221,11 +223,11 @@ void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
 
         if (consumer->lag_events() > reported_lag) {
             reported_lag = consumer->lag_events();
-            logger->warn("player '{}' lagged; resynced forward ({} events)", egress_key,
+            logger->warn("player {} lagged; resynced forward ({} events)", who,
                          reported_lag);
             if (opts_.max_lag_events > 0 &&
                 reported_lag > static_cast<std::uint64_t>(opts_.max_lag_events)) {
-                logger->warn("dropping persistently lagging player '{}'", egress_key);
+                logger->warn("dropping persistently lagging player {}", who);
                 break;
             }
         }
@@ -243,7 +245,7 @@ void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
     }
 
     srt_close(sock);
-    logger->info("player '{}' disconnected", egress_key);
+    logger->info("player {} disconnected", who);
     release_player(egress_key);
     std::lock_guard lock(mutex_);
     active_.erase(sock);

@@ -124,8 +124,7 @@ AcquireIngestResult StreamRegistry::acquire_ingest(const std::string& key,
     auth->on_stream_started(decision.ingest_key);
     accepted("ingest", *stream, remote_addr);
     emit_stream_event("stream.online", *stream, "{}");
-    log::for_component("registry")->info("stream '{}' live ({})", decision.ingest_key,
-                                         description);
+    log::for_component("registry")->info("stream {} live ({})", stream->stream_id(), description);
     return {stream, DenyReason::kNotFound};
 }
 
@@ -145,7 +144,7 @@ void StreamRegistry::release_ingest(const std::shared_ptr<Stream>& stream) {
     authorizer()->on_stream_stopped(stream->ingest_key());
     emit_stream_event("stream.offline", *stream, R"({"reason":"disconnected"})");
     log::for_component("registry")
-        ->info("stream '{}' publisher disconnected (grace {}s)", stream->ingest_key(),
+        ->info("stream {} publisher disconnected (grace {}s)", stream->stream_id(),
                opts_.publisher_exit_delay_s);
 }
 
@@ -172,7 +171,7 @@ AcquireEgressResult StreamRegistry::acquire_egress(const std::string& key,
         return {nullptr, DenyReason::kNotLive};
     }
     accepted("egress", *stream, remote_addr);
-    return {stream, DenyReason::kNotFound};
+    return {stream, DenyReason::kNotFound, decision.player_key_id};
 }
 
 StreamRegistry::Screen StreamRegistry::screen_ingest(const std::string& key,
@@ -256,8 +255,8 @@ bool StreamRegistry::kick_stream(const std::string& ingest_key) {
     authorizer()->on_stream_stopped(ingest_key);
     emit_stream_event("stream.offline", *stream, R"({"reason":"kicked"})");
     stream->shutdown();
-    log::for_component("registry")->info("stream '{}' kicked (publisher dropped)",
-                                         ingest_key);
+    log::for_component("registry")->info("stream {} kicked (publisher dropped)",
+                                         stream->stream_id());
     return true;
 }
 
@@ -274,10 +273,13 @@ int StreamRegistry::revoke_egress(const std::string& egress_key) {
         for (const auto& [key, stream] : live_) streams.push_back(stream);
     }
     int dropped = 0;
-    for (const auto& stream : streams) dropped += stream->revoke_consumers(egress_key);
-    if (dropped > 0)
-        log::for_component("registry")->info("player key '{}' revoked, {} player(s) dropped",
-                                             egress_key, dropped);
+    for (const auto& stream : streams) {
+        const int n = stream->revoke_consumers(egress_key);
+        if (n > 0)
+            log::for_component("registry")->info("stream {}: player key revoked, {} player(s) dropped",
+                                                 stream->stream_id(), n);
+        dropped += n;
+    }
     return dropped;
 }
 
@@ -334,7 +336,7 @@ void StreamRegistry::teardown_expired() {
     }
     for (auto& s : doomed) {
         s->shutdown();
-        log::for_component("registry")->info("stream '{}' torn down", s->ingest_key());
+        log::for_component("registry")->info("stream {} torn down", s->stream_id());
     }
 }
 

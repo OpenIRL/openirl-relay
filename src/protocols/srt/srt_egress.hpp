@@ -43,7 +43,7 @@ private:
                                const sockaddr* peeraddr, const char* streamid);
     void accept_loop();
     void connection_loop(SRTSOCKET sock, std::unique_ptr<core::Consumer> consumer,
-                         std::string egress_key);
+                         std::string egress_key, const std::string& who);
     void reap_finished_locked();
     // The player limit a new player of this key would exceed ("relay", "stream" or
     // "player key"), or nullptr. reserve_player() counts the player when none is hit.

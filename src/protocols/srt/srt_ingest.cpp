@@ -122,8 +122,7 @@ void SrtIngestAdapter::accept_loop() {
             registry_.acquire_ingest(normalized->key, protocol_id_ + "://" + peer, peer_ip(sock),
                                  /*admitted=*/true);
         if (!acquired.stream) {
-            logger->warn("rejecting publisher {} for key '{}': {}", peer, normalized->key,
-                         core::deny_reason_name(acquired.reason));
+            logger->warn("rejecting publisher {}: {}", peer, core::deny_reason_name(acquired.reason));
             srt_close(sock);
             continue;
         }
@@ -131,8 +130,9 @@ void SrtIngestAdapter::accept_loop() {
         const int timeout = kRecvTimeoutMs;
         srt_setsockflag(sock, SRTO_RCVTIMEO, &timeout, sizeof(timeout));
 
-        logger->info("publisher {} connected (key '{}', latency {} ms)", peer,
-                     normalized->key, negotiated);
+        // Keys are credentials: logs name the stream by id.
+        logger->info("publisher {} connected (stream {}, latency {} ms)", peer,
+                     acquired.stream->stream_id(), negotiated);
         track(sock);
         std::lock_guard lock(mutex_);
         reap_finished_locked();
@@ -186,8 +186,7 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
         if (stopping_.load()) break;
         // Kicked or mapping deleted: the registry detached the producer.
         if (!stream->has_producer()) {
-            logger->info("dropping publisher for key '{}': stream kicked",
-                         stream->ingest_key());
+            logger->info("dropping publisher of stream {}: stream kicked", stream->stream_id());
             break;
         }
         const int n = srt_recvmsg(sock, buf, sizeof(buf));
@@ -210,8 +209,7 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
         // Connected but silent (keepalives only, or nothing deliverable): free
         // the key so the publisher can reconnect.
         if (opts_.idle_timeout_s > 0 && now - last_media >= idle_timeout) {
-            logger->warn("dropping publisher for key '{}': no media for {} s",
-                         stream->ingest_key(), opts_.idle_timeout_s);
+            logger->warn("dropping publisher of stream {}: no media for {} s", stream->stream_id(), opts_.idle_timeout_s);
             break;
         }
         if (now - last_stats >= kStatsInterval) {
@@ -251,7 +249,7 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
 
     registry_.release_ingest(stream);
     srt_close(sock);
-    logger->info("publisher for key '{}' disconnected", stream->ingest_key());
+    logger->info("publisher of stream {} disconnected", stream->stream_id());
     std::lock_guard lock(mutex_);
     active_.erase(sock);
     finished_.push_back(std::this_thread::get_id());

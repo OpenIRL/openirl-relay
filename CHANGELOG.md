@@ -27,6 +27,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   players until threads or memory ran out.
 - SRT: when no thread can be started for a new publisher or player, that
   connection is refused. Before, the uncaught exception ended the process.
+- Logs name a stream and a player key by id instead of by key. Before, the
+  SRT adapters and the stream registry wrote ingest and player keys to the
+  log at `info`.
 
 ## [2.1.0] - 2026-12-08
 
