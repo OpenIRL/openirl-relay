@@ -120,7 +120,8 @@ typedef struct RelayStatsSample {
  *                                                 an attempt was refused; reason:
  *                                                 unknown_key, denied (an
  *                                                 admission filter), busy,
- *                                                 not_live, malformed, latency.
+ *                                                 not_live, malformed, latency,
+ *                                                 limit (a player limit).
  *                                                 stream_id 0 for an unknown key
  *   apikey.created {"id","name"}                  a management API key was made
  *   apikey.deleted {"id"}                         ... and revoked

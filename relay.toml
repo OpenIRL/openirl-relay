@@ -16,6 +16,11 @@ latency_max_ms = 5000
 # stalled sender (keepalives only) does not block the key for a reconnect.
 # 0 = off (the connection then only ends when libsrt sees the peer gone).
 ingest_idle_timeout_s = 10
+# SRT players: at most this many in total, per stream and per player key.
+# A player over a limit is refused. 0 = no limit.
+max_players = 500
+max_players_per_stream = 100
+max_players_per_key = 20
 
 [server.srtla]
 ingest_port = 5000

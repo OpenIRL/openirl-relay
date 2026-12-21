@@ -19,6 +19,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Management API: `/health` is open for `GET` and `HEAD` only.
 - cpp-httplib is updated from 0.18.3 to 0.72.0, which contains the fixes for
   published advisories against the versions in between.
+- SRT players are limited in total, per stream and per player key
+  (`[server.srt]` `max_players = 500`, `max_players_per_stream = 100`,
+  `max_players_per_key = 20`; 0 = no limit). A player over a limit is refused
+  in the handshake (reject reason 1429) and reported as
+  `connection.refused` with reason `limit`. Before, one play key could open
+  players until threads or memory ran out.
+- SRT: when no thread can be started for a new publisher or player, that
+  connection is refused. Before, the uncaught exception ended the process.
 
 ## [2.1.0] - 2026-12-08
 

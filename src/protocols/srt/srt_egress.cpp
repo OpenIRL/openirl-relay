@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <stdexcept>
+#include <system_error>
 
 namespace relay::protocols::srt {
 namespace {
@@ -74,7 +75,19 @@ int SrtEgressAdapter::listen_callback(void* opaque, SRTSOCKET ns, int /*hsversio
         return -1;
     }
     switch (self->registry_.screen_egress(normalized->key, ip)) {
-    case core::StreamRegistry::Screen::kAdmitted: return 0;
+    case core::StreamRegistry::Screen::kAdmitted: {
+        // Refuse a player over a limit in the handshake already; the accept loop
+        // checks again when it counts the player.
+        const auto auth = self->registry_.authorizer()->authorize_egress(normalized->key);
+        const auto stream = auth.allowed ? self->registry_.find_live(auth.ingest_key) : nullptr;
+        if (self->player_limit(normalized->key, stream.get()) != nullptr) {
+            self->registry_.refused("egress", "limit", stream ? stream->stream_id() : 0,
+                                    stream ? stream->ingest_key() : "", ip);
+            srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 429);
+            return -1;
+        }
+        return 0;
+    }
     case core::StreamRegistry::Screen::kNotLive:
         srt_setrejectreason(ns, SRT_REJC_PREDEFINED + 503);
         return -1;
@@ -119,17 +132,71 @@ void SrtEgressAdapter::accept_loop() {
             continue;
         }
 
+        if (const char* limit = reserve_player(normalized->key, *acquired.stream)) {
+            logger->warn("rejecting player {}: {} player limit reached", peer_address(sock), limit);
+            registry_.refused("egress", "limit", acquired.stream->stream_id(),
+                              acquired.stream->ingest_key(), peer_ip(sock));
+            srt_close(sock);
+            continue;
+        }
+
         logger->info("player {} connected (key '{}', stream '{}')", peer_address(sock),
                      normalized->key, acquired.stream->ingest_key());
         auto consumer = acquired.stream->open_consumer(normalized->key);
-        std::lock_guard lock(mutex_);
-        active_.insert(sock);
-        reap_finished_locked();
-        conn_threads_.emplace_back([this, sock, consumer = std::move(consumer),
-                                    key = normalized->key]() mutable {
-            connection_loop(sock, std::move(consumer), std::move(key));
-        });
+        bool started = true;
+        {
+            std::lock_guard lock(mutex_);
+            active_.insert(sock);
+            reap_finished_locked();
+            try {
+                conn_threads_.emplace_back([this, sock, consumer = std::move(consumer),
+                                            key = normalized->key]() mutable {
+                    connection_loop(sock, std::move(consumer), std::move(key));
+                });
+            } catch (const std::system_error& e) {
+                // Out of threads: refuse this player, keep serving the others.
+                logger->error("dropping player {}: no thread for it ({})", peer_address(sock),
+                              e.what());
+                active_.erase(sock);
+                started = false;
+            }
+        }
+        if (!started) {
+            release_player(normalized->key);
+            srt_close(sock);
+        }
     }
+}
+
+const char* SrtEgressAdapter::player_limit(const std::string& key,
+                                           const core::Stream* stream) const {
+    std::lock_guard lock(limits_mutex_);
+    if (opts_.max_players > 0 && players_ >= opts_.max_players) return "relay";
+    if (stream != nullptr && opts_.max_players_per_stream > 0 &&
+        stream->consumer_count() >= opts_.max_players_per_stream)
+        return "stream";
+    if (opts_.max_players_per_key > 0) {
+        const auto it = players_per_key_.find(key);
+        if (it != players_per_key_.end() && it->second >= opts_.max_players_per_key)
+            return "player key";
+    }
+    return nullptr;
+}
+
+const char* SrtEgressAdapter::reserve_player(const std::string& key, const core::Stream& stream) {
+    // The accept loop is the only caller, so no other reservation runs in between.
+    if (const char* limit = player_limit(key, &stream)) return limit;
+    std::lock_guard lock(limits_mutex_);
+    ++players_;
+    ++players_per_key_[key];
+    return nullptr;
+}
+
+void SrtEgressAdapter::release_player(const std::string& key) {
+    std::lock_guard lock(limits_mutex_);
+    --players_;
+    const auto it = players_per_key_.find(key);
+    if (it != players_per_key_.end() && --it->second <= 0) players_per_key_.erase(it);
 }
 
 void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
@@ -177,6 +244,7 @@ void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
 
     srt_close(sock);
     logger->info("player '{}' disconnected", egress_key);
+    release_player(egress_key);
     std::lock_guard lock(mutex_);
     active_.erase(sock);
     finished_.push_back(std::this_thread::get_id());

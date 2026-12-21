@@ -83,7 +83,7 @@ public:
     // Every attempt is an event. connection.accepted {direction, remote_addr}
     // when a publisher or player gets in (before stream.online); and
     // connection.refused {direction, reason, remote_addr}, reason one of
-    // unknown_key, denied (an admission filter), busy, not_live, malformed,
+    // unknown_key, denied (an admission filter), busy, not_live, malformed, limit,
     // latency. Neither names the key. Refusals go through a bounded queue on
     // a thread of its own: a client can cause them at will, so they never
     // stall the adapter, and beyond the queue's capacity they are dropped.

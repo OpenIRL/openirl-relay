@@ -15,6 +15,9 @@ TEST(Config, DefaultsWhenEmpty) {
     EXPECT_EQ(c.public_.port, 8080);
     EXPECT_EQ(c.server.ring_capacity_ms, 3000);
     EXPECT_EQ(c.srt.ingest_idle_timeout_s, 10);
+    EXPECT_EQ(c.srt.max_players, 500);
+    EXPECT_EQ(c.srt.max_players_per_stream, 100);
+    EXPECT_EQ(c.srt.max_players_per_key, 20);
     EXPECT_EQ(c.log.level, "info");
 }
 
@@ -32,6 +35,9 @@ egress_port = 4101
 latency_min_ms = 100
 latency_max_ms = 4000
 ingest_idle_timeout_s = 0
+max_players = 50
+max_players_per_stream = 0
+max_players_per_key = 3
 
 [server.srtla]
 ingest_port = 5100
@@ -59,6 +65,9 @@ level = "debug"
     EXPECT_EQ(c.srt.ingest_port, 4100);
     EXPECT_EQ(c.srt.latency_min_ms, 100);
     EXPECT_EQ(c.srt.ingest_idle_timeout_s, 0);
+    EXPECT_EQ(c.srt.max_players, 50);
+    EXPECT_EQ(c.srt.max_players_per_stream, 0);
+    EXPECT_EQ(c.srt.max_players_per_key, 3);
     EXPECT_FALSE(c.srtla.enabled);
     EXPECT_EQ(c.api.port, 9080);
     EXPECT_EQ(c.database.path, "/tmp/relay-test.db");
@@ -71,6 +80,7 @@ TEST(Config, OutOfRangeFailsWithClearError) {
     EXPECT_THROW(load_string("[server.srt]\ningest_port = 99999"), std::runtime_error);
     EXPECT_THROW(load_string("[server]\nring_capacity_ms = 1"), std::runtime_error);
     EXPECT_THROW(load_string("[server.srt]\ningest_idle_timeout_s = -1"), std::runtime_error);
+    EXPECT_THROW(load_string("[server.srt]\nmax_players_per_key = -1"), std::runtime_error);
     EXPECT_THROW(load_string("[log]\nlevel = \"verbose\""), std::runtime_error);
     EXPECT_THROW(load_string("[server.srt]\ningest_port = 4000\negress_port = 4000"),
                  std::runtime_error);

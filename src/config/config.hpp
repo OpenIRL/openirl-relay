@@ -23,6 +23,10 @@ struct SrtConfig {
     int latency_min_ms = 200; // publisher listener floor only (0 = off)
     int latency_max_ms = 5000; // max for publishers AND players (0 = off)
     int ingest_idle_timeout_s = 10; // SRT + SRTLA publisher without media -> drop (0 = off)
+    // SRT players: at most this many in total, per stream and per player key (0 = off).
+    int max_players = 500;
+    int max_players_per_stream = 100;
+    int max_players_per_key = 20;
 };
 
 struct SrtlaConfig {

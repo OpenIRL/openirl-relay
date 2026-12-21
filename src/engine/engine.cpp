@@ -78,6 +78,9 @@ std::map<std::string, std::string> Engine::flatten_config() const {
         {"server.srt.latency_min_ms", std::to_string(config_.srt.latency_min_ms)},
         {"server.srt.latency_max_ms", std::to_string(config_.srt.latency_max_ms)},
         {"server.srt.ingest_idle_timeout_s", std::to_string(config_.srt.ingest_idle_timeout_s)},
+        {"server.srt.max_players", std::to_string(config_.srt.max_players)},
+        {"server.srt.max_players_per_stream", std::to_string(config_.srt.max_players_per_stream)},
+        {"server.srt.max_players_per_key", std::to_string(config_.srt.max_players_per_key)},
         {"server.srtla.ingest_port", std::to_string(config_.srtla.ingest_port)},
         {"server.srtla.enabled", config_.srtla.enabled ? "true" : "false"},
         {"plugins.dir", config_.plugins.dir},
@@ -246,6 +249,9 @@ void Engine::start(const CredentialInput& credential) {
         out_opts.port = config_.srt.egress_port;
         out_opts.backlog = config_.srt.backlog;
         out_opts.latency_max_ms = config_.srt.latency_max_ms;
+        out_opts.max_players = config_.srt.max_players;
+        out_opts.max_players_per_stream = config_.srt.max_players_per_stream;
+        out_opts.max_players_per_key = config_.srt.max_players_per_key;
         egress_adapters_.push_back(
             std::make_shared<protocols::srt::SrtEgressAdapter>(out_opts, *registry_));
     }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
+#include <system_error>
 
 namespace relay::protocols::srt {
 namespace {
@@ -135,10 +136,19 @@ void SrtIngestAdapter::accept_loop() {
         track(sock);
         std::lock_guard lock(mutex_);
         reap_finished_locked();
-        conn_threads_.emplace_back(
-            [this, sock, stream = std::move(acquired.stream)]() mutable {
-                connection_loop(sock, std::move(stream));
-            });
+        auto stream = acquired.stream;
+        try {
+            conn_threads_.emplace_back(
+                [this, sock, stream = std::move(acquired.stream)]() mutable {
+                    connection_loop(sock, std::move(stream));
+                });
+        } catch (const std::system_error& e) {
+            // Out of threads: refuse this publisher, keep serving the others.
+            logger->error("dropping publisher {}: no thread for it ({})", peer, e.what());
+            active_.erase(sock);
+            registry_.release_ingest(stream);
+            srt_close(sock);
+        }
     }
 }
 

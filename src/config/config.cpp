@@ -181,6 +181,9 @@ Config from_table(const toml::table& root, std::vector<std::string>* warnings) {
     c.srt.latency_min_ms = r.integer(srt, "server.srt", "latency_min_ms", c.srt.latency_min_ms, 0, 60000);
     c.srt.latency_max_ms = r.integer(srt, "server.srt", "latency_max_ms", c.srt.latency_max_ms, 0, 60000);
     c.srt.ingest_idle_timeout_s = r.integer(srt, "server.srt", "ingest_idle_timeout_s", c.srt.ingest_idle_timeout_s, 0, 3600);
+    c.srt.max_players = r.integer(srt, "server.srt", "max_players", c.srt.max_players, 0, 100000);
+    c.srt.max_players_per_stream = r.integer(srt, "server.srt", "max_players_per_stream", c.srt.max_players_per_stream, 0, 100000);
+    c.srt.max_players_per_key = r.integer(srt, "server.srt", "max_players_per_key", c.srt.max_players_per_key, 0, 100000);
     if (c.srt.latency_max_ms != 0 && c.srt.latency_min_ms > c.srt.latency_max_ms)
         fail("server.srt", "latency_min_ms must be <= latency_max_ms");
     if (c.srt.ingest_port == c.srt.egress_port)

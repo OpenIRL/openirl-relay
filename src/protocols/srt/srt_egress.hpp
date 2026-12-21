@@ -7,6 +7,7 @@
 #include "protocols/srt/srt_common.hpp"
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -24,6 +25,10 @@ public:
         int latency_max_ms = 0;
         // Consumers persistently lagging are dropped after this many resyncs.
         int max_lag_events = 20;
+        // Players at most, in total, per stream and per player key (0 = off).
+        int max_players = 0;
+        int max_players_per_stream = 0;
+        int max_players_per_key = 0;
     };
 
     SrtEgressAdapter(Options opts, core::StreamRegistry& registry);
@@ -40,6 +45,11 @@ private:
     void connection_loop(SRTSOCKET sock, std::unique_ptr<core::Consumer> consumer,
                          std::string egress_key);
     void reap_finished_locked();
+    // The player limit a new player of this key would exceed ("relay", "stream" or
+    // "player key"), or nullptr. reserve_player() counts the player when none is hit.
+    const char* player_limit(const std::string& key, const core::Stream* stream) const;
+    const char* reserve_player(const std::string& key, const core::Stream& stream);
+    void release_player(const std::string& key);
 
     const Options opts_;
     core::StreamRegistry& registry_;
@@ -51,6 +61,12 @@ private:
 
     std::mutex mutex_;
     std::set<SRTSOCKET> active_;
+
+    // Player counts for the limits. Held only around the counts, never around a
+    // libsrt call: the listen callback takes it on libsrt's receive thread.
+    mutable std::mutex limits_mutex_;
+    int players_ = 0;
+    std::map<std::string, int> players_per_key_;
     std::vector<std::thread> conn_threads_;
     std::vector<std::thread::id> finished_;
 };

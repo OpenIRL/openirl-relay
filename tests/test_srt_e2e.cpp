@@ -80,6 +80,12 @@ struct SrtClient {
     }
 };
 
+struct PlayerLimits {
+    int total = 0;
+    int per_stream = 0;
+    int per_key = 0;
+};
+
 struct Relay {
     std::shared_ptr<ids::IdRegistry> ids =
         std::make_shared<ids::IdRegistry>(std::make_shared<test::FakeStorage>());
@@ -89,7 +95,7 @@ struct Relay {
     std::unique_ptr<protocols::srt::SrtIngestAdapter> ingest;
     std::unique_ptr<protocols::srt::SrtEgressAdapter> egress;
 
-    explicit Relay(int latency_max_ms = 0) {
+    explicit Relay(int latency_max_ms = 0, PlayerLimits limits = {}) {
         ids->create("Camera 1", "live_a", {"play_a"});
         protocols::srt::SrtIngestAdapter::Options in;
         in.port = ingest_port;
@@ -97,6 +103,9 @@ struct Relay {
         ingest = std::make_unique<protocols::srt::SrtIngestAdapter>(in, registry, "srt");
         protocols::srt::SrtEgressAdapter::Options out;
         out.port = egress_port;
+        out.max_players = limits.total;
+        out.max_players_per_stream = limits.per_stream;
+        out.max_players_per_key = limits.per_key;
         egress = std::make_unique<protocols::srt::SrtEgressAdapter>(out, registry);
         ingest->start();
         egress->start();
@@ -355,4 +364,41 @@ TEST(SrtEndToEnd, RefusedHandshakesAreEvents) {
               (std::vector<std::string>{
                   R"({"direction":"ingest","reason":"unknown_key","remote_addr":"127.0.0.1"})",
                   R"({"direction":"egress","reason":"malformed","remote_addr":"127.0.0.1"})"}));
+}
+
+TEST(SrtEndToEnd, PlayerKeyLimitRefusesTheNextPlayerUntilOneLeaves) {
+    Relay relay(0, {.per_key = 1});
+    SrtClient publisher;
+    ASSERT_TRUE(publisher.connect(relay.ingest_port, "live_a"));
+    ASSERT_TRUE(relay.live("live_a"));
+
+    auto first = std::make_unique<SrtClient>();
+    ASSERT_TRUE(first->connect(relay.egress_port, "play_a"));
+    ASSERT_TRUE(test::wait_until([&] { return relay.registry.find_live("live_a")->consumer_count() == 1; }));
+    SrtClient second;
+    EXPECT_FALSE(second.connect(relay.egress_port, "play_a")); // refused in the handshake
+    EXPECT_TRUE(first->connected());
+
+    first.reset(); // the slot is released when the player leaves
+    ASSERT_TRUE(test::wait_until([&] { return relay.registry.find_live("live_a")->consumer_count() == 0; }, 5s));
+    SrtClient third;
+    ASSERT_TRUE(third.connect(relay.egress_port, "play_a"));
+    EXPECT_FALSE(third.dropped_within(500ms));
+}
+
+TEST(SrtEndToEnd, StreamAndTotalPlayerLimitsRefuseTheNextPlayer) {
+    for (const PlayerLimits limits : {PlayerLimits{.per_stream = 2},
+                                            PlayerLimits{.total = 2}}) {
+        Relay relay(0, limits);
+        SrtClient publisher;
+        ASSERT_TRUE(publisher.connect(relay.ingest_port, "live_a"));
+        ASSERT_TRUE(relay.live("live_a"));
+        SrtClient a, b, c;
+        ASSERT_TRUE(a.connect(relay.egress_port, "play_a"));
+        ASSERT_TRUE(b.connect(relay.egress_port, "play_a"));
+        ASSERT_TRUE(test::wait_until([&] { return relay.registry.find_live("live_a")->consumer_count() == 2; }));
+        EXPECT_FALSE(c.connect(relay.egress_port, "play_a")); // refused in the handshake
+        EXPECT_TRUE(a.connected());
+        EXPECT_TRUE(b.connected());
+    }
 }
