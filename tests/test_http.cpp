@@ -12,6 +12,9 @@
 #include <gtest/gtest.h>
 #include <httplib.h>
 
+#include <pthread.h>
+
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -67,6 +70,62 @@ TEST(PrivateAddress, RejectsPublicAndGarbage) {
     EXPECT_FALSE(is_private_address("999.1.1.1"));
     EXPECT_FALSE(is_private_address("not-an-ip"));
 }
+
+// ---- request limits ---------------------------------------------------------------
+
+TEST(HttpLimits, ManagementBodyAboveTheLimitIs413) {
+    MgmtListener mgmt;
+    const auto res = mgmt.post_json("/api/v1/streams", std::string(kMaxManagementBody + 1, ' '));
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 413);
+}
+
+TEST(HttpLimits, HealthIsOpenForGetOnly) {
+    MgmtListener mgmt;
+    const auto get = mgmt.get("/health", /*authed=*/false);
+    ASSERT_TRUE(get);
+    EXPECT_EQ(get->status, 200);
+    const auto post = mgmt.post("/health", /*authed=*/false);
+    ASSERT_TRUE(post);
+    EXPECT_EQ(post->status, 401);
+}
+
+TEST(HttpLimits, OverlongManagementPathIs414) {
+    MgmtListener mgmt;
+    const auto res = mgmt.get("/api/v1/streams/" + std::string(kMaxPathLength, '1'));
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 414);
+}
+
+#ifdef __linux__
+// Route patterns are std::regex, which recurses per path character: the workers
+// must not run on a small default thread stack (musl: 128 KiB).
+TEST(HttpLimits, WorkersRunOnTheConfiguredStack) {
+    HttpServer::Options o;
+    o.bind = "127.0.0.1";
+    o.port = 0;
+    o.rate_limit_per_min = 0;
+    o.name = "test-stack";
+    HttpServer server(o);
+    std::atomic<std::size_t> stack{0};
+    server.routes().Get("/stack", [&](const httplib::Request&, httplib::Response& res) {
+        pthread_attr_t attr;
+        std::size_t size = 0;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            pthread_attr_getstacksize(&attr, &size);
+            pthread_attr_destroy(&attr);
+        }
+        stack = size;
+        res.set_content("ok", "text/plain");
+    });
+    server.start();
+    httplib::Client client("127.0.0.1", server.port());
+    const auto res = client.Get("/stack");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(stack.load(), kWorkerStackBytes);
+    server.stop();
+}
+#endif
 
 // ---- plugin routes: their own namespace next to the built-in controllers -------
 

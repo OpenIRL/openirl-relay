@@ -105,3 +105,32 @@ TEST(StatsRoute, CallerOverTheLimitGets429) {
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 429);
 }
+
+TEST(StatsRoute, OverlongPathIs414BeforeRouting) {
+    PublicListener listener;
+    const auto res = listener.get("/stats/" + std::string(4000, 'A'));
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 414);
+    // The listener still serves.
+    const auto after = listener.get("/stats/play_a");
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->status, 200);
+}
+
+TEST(StatsRoute, LongestKeyIsServed) {
+    PublicListener listener;
+    const auto res = listener.get("/stats/" + std::string(512, 'k'));
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 404);
+}
+
+TEST(StatsRoute, PublicListenerIsReadOnly) {
+    PublicListener listener;
+    httplib::Client client("127.0.0.1", listener.server->port());
+    const auto res = client.Post("/stats/play_a", std::string(64 * 1024, 'x'), "text/plain");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 405);
+    const auto put = client.Put("/x", "y", "text/plain");
+    ASSERT_TRUE(put);
+    EXPECT_EQ(put->status, 405);
+}

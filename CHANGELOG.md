@@ -7,6 +7,17 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- HTTP: a request path longer than 2048 characters is answered `414` before
+  any route is matched, and the HTTP workers run on a 4 MiB stack. Before, a
+  long `/stats/` path overflowed the 128 KiB default thread stack of the
+  Alpine image in the route regex and crashed the relay.
+- HTTP: request bodies are limited, to 1 MiB on the management listener. The
+  public listener answers anything but `GET` and `HEAD` with `405` before a
+  body is read. Before, any body was read into memory in full.
+- Management API: `/health` is open for `GET` and `HEAD` only.
+
 ## [2.1.0] - 2026-12-08
 
 ### Changed

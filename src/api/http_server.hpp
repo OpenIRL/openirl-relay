@@ -9,6 +9,7 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <cstddef>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -19,6 +20,21 @@
 #include <thread>
 
 namespace relay::api {
+
+// Longest request path served; longer ones get 414 before any route is matched.
+// The longest route is /stats/ plus a 512-character key.
+inline constexpr std::size_t kMaxPathLength = 2048;
+
+// Largest request body read: management requests carry small JSON documents, the
+// public listener serves GET only.
+inline constexpr std::size_t kMaxManagementBody = 1024 * 1024;
+inline constexpr std::size_t kMaxPublicBody = 0;
+
+// Stack of each HTTP worker thread. Route patterns are std::regex, whose matcher
+// recurses once per path character; musl gives threads only 128 KiB, which a few
+// hundred characters exhaust. 4 MiB covers the longest request target httplib
+// accepts (8 KiB) with a wide margin.
+inline constexpr std::size_t kWorkerStackBytes = 4 * 1024 * 1024;
 
 // Fixed-window per-caller rate limiter. A limit of 0 disables it.
 class RateLimiter {

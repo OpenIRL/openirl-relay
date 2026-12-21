@@ -6,8 +6,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <pthread.h>
+
+#include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <deque>
 #include <stdexcept>
+#include <vector>
 
 namespace relay::api {
 
@@ -98,10 +104,94 @@ std::string caller_key(const httplib::Request& req) {
     return req.remote_addr;
 }
 
+// httplib's own pool runs its workers as std::thread, whose stack size cannot be
+// chosen. This one runs the same loop on threads with kWorkerStackBytes of stack.
+class WorkerPool final : public httplib::TaskQueue {
+public:
+    WorkerPool(std::size_t count, std::size_t stack_bytes) {
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) throw std::runtime_error("http worker attributes");
+        pthread_attr_setstacksize(&attr, stack_bytes);
+        for (std::size_t i = 0; i < count; ++i) {
+            pthread_t t;
+            if (pthread_create(&t, &attr, &WorkerPool::run, this) == 0) threads_.push_back(t);
+        }
+        pthread_attr_destroy(&attr);
+        if (threads_.empty()) throw std::runtime_error("no http worker thread could be started");
+    }
+
+    WorkerPool(const WorkerPool&) = delete;
+    WorkerPool& operator=(const WorkerPool&) = delete;
+
+    bool enqueue(std::function<void()> fn) override {
+        {
+            std::lock_guard lock(mutex_);
+            if (shutdown_) return false;
+            jobs_.push_back(std::move(fn));
+        }
+        cond_.notify_one();
+        return true;
+    }
+
+    void shutdown() override {
+        {
+            std::lock_guard lock(mutex_);
+            shutdown_ = true;
+        }
+        cond_.notify_all();
+        for (pthread_t t : threads_) pthread_join(t, nullptr);
+        threads_.clear();
+    }
+
+private:
+    static void* run(void* self) {
+        static_cast<WorkerPool*>(self)->loop();
+        return nullptr;
+    }
+
+    void loop() {
+        for (;;) {
+            std::function<void()> fn;
+            {
+                std::unique_lock lock(mutex_);
+                cond_.wait(lock, [this] { return !jobs_.empty() || shutdown_; });
+                if (shutdown_ && jobs_.empty()) break;
+                fn = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            fn();
+        }
+#if defined(CPPHTTPLIB_OPENSSL_SUPPORT) && !defined(OPENSSL_IS_BORINGSSL) &&                      \
+    !defined(LIBRESSL_VERSION_NUMBER)
+        OPENSSL_thread_stop();
+#endif
+    }
+
+    std::vector<pthread_t> threads_;
+    std::deque<std::function<void()>> jobs_;
+    std::mutex mutex_;
+    std::condition_variable cond_;
+    bool shutdown_ = false;
+};
+
+std::size_t worker_count() {
+    // httplib's default: CPPHTTPLIB_THREAD_POOL_COUNT.
+    const unsigned hw = std::thread::hardware_concurrency();
+    return std::max<std::size_t>(8, hw > 0 ? hw - 1 : 0);
+}
+
 } // namespace
 
 HttpServer::HttpServer(Options opts) : opts_(std::move(opts)), limiter_(opts_.rate_limit_per_min) {
+    server_.new_task_queue = [] { return new WorkerPool(worker_count(), kWorkerStackBytes); };
+    server_.set_payload_max_length(opts_.auth != nullptr ? kMaxManagementBody : kMaxPublicBody);
     server_.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+        // Runs before any body is read and before any route pattern is matched.
+        if (req.path.size() > kMaxPathLength) {
+            res.status = 414;
+            res.set_content(error_body("uri_too_long", "request path too long"), "application/json");
+            return httplib::Server::HandlerResponse::Handled;
+        }
         if (opts_.auth != nullptr) {
             // Authenticated (management) listener: successful bearer auth is
             // never throttled — the rate limit only brakes FAILED auth
@@ -110,7 +200,8 @@ HttpServer::HttpServer(Options opts) : opts_(std::move(opts)), limiter_(opts_.ra
             // causes name that key (core/actor.hpp). A worker serves one
             // request at a time, so the actor is set here and cleared after.
             core::set_current_actor("");
-            if (req.path == "/health") return httplib::Server::HandlerResponse::Unhandled;
+            if (req.path == "/health" && (req.method == "GET" || req.method == "HEAD"))
+                return httplib::Server::HandlerResponse::Unhandled;
             const std::string header = req.get_header_value("Authorization");
             constexpr std::string_view kBearer = "Bearer ";
             if (header.rfind(kBearer, 0) == 0) {
@@ -131,7 +222,14 @@ HttpServer::HttpServer(Options opts) : opts_(std::move(opts)), limiter_(opts_.ra
             return httplib::Server::HandlerResponse::Handled;
         }
 
-        // Open (public) listener: plain per-caller limit.
+        // Open (public) listener: read-only, plain per-caller limit.
+        if (req.method != "GET" && req.method != "HEAD") {
+            res.status = 405;
+            res.set_header("Allow", "GET, HEAD");
+            res.set_content(error_body("method_not_allowed", "the public listener is read-only"),
+                            "application/json");
+            return httplib::Server::HandlerResponse::Handled;
+        }
         if (!limiter_.allow(caller_key(req))) {
             res.status = 429;
             res.set_content(error_body("rate_limited", "too many requests"), "application/json");
