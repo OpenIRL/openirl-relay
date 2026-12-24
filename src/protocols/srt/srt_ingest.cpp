@@ -1,10 +1,12 @@
 #include "protocols/srt/srt_ingest.hpp"
 
 #include "core/streamid.hpp"
+#include "protocols/srt/srt_trace.hpp"
 #include "util/log.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <stdexcept>
 
 namespace relay::protocols::srt {
@@ -171,6 +173,10 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
     std::int64_t received_before = 0;
     std::int64_t dropped_before = 0;
 
+    std::optional<IngestTrace> trace;
+    if (logger->should_log(spdlog::level::debug))
+        trace.emplace(logger, fmt::format("@{} (stream {})", sock, stream->stream_id()), started);
+
     char buf[1500];
     for (;;) {
         if (stopping_.load()) break;
@@ -191,6 +197,7 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
         } else if (n > 0) {
             auto payload = std::make_shared<std::vector<std::uint8_t>>(
                 reinterpret_cast<std::uint8_t*>(buf), reinterpret_cast<std::uint8_t*>(buf) + n);
+            if (trace) trace->message(*payload, util::mono_now());
             stream->push(std::move(payload));
             bytes_since_stats += static_cast<std::uint64_t>(n);
             last_media = util::mono_now();
@@ -232,13 +239,24 @@ void SrtIngestAdapter::connection_loop(SRTSOCKET sock, std::shared_ptr<core::Str
                 received_before = received;
                 dropped_before = dropped;
                 fill_bonded_stats(sock, s);
+                if (trace) trace->links(s, now);
                 stream->update_publisher_stats(s);
             }
             last_stats = now;
             bytes_since_stats = 0;
         }
+        if (trace && trace->due(now)) {
+            SRT_TRACEBSTATS perf{};
+            const bool ok = srt_bstats(sock, &perf, 0) != SRT_ERROR;
+            trace->check(now, ok ? &perf : nullptr);
+        }
     }
 
+    if (trace) { // the last seconds before it ended
+        SRT_TRACEBSTATS perf{};
+        const bool ok = srt_bstats(sock, &perf, 0) != SRT_ERROR;
+        trace->finish(util::mono_now(), ok ? &perf : nullptr);
+    }
     registry_.release_ingest(stream);
     srt_close(sock);
     logger->info("publisher for key '{}' disconnected", stream->ingest_key());
