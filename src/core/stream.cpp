@@ -1,13 +1,26 @@
 #include "core/stream.hpp"
 
+#include "media/mpegts.hpp"
+#include "util/log.hpp"
+
+#include <chrono>
+
 namespace relay::core {
+
+namespace {
+
+// How far a returning publisher's timestamps may lie behind the last one, or
+// ahead of the time that passed, and still count as the same timeline.
+constexpr std::int64_t kTimelineToleranceMs = 1000;
+
+} // namespace
 
 // ---- Consumer ---------------------------------------------------------------
 
 Consumer::Consumer(std::shared_ptr<Stream> stream, std::uint64_t start_offset,
                    std::string egress_key, bool tap)
-    : stream_(std::move(stream)), cursor_(start_offset), egress_key_(std::move(egress_key)),
-      tap_(tap) {
+    : stream_(std::move(stream)), start_offset_(start_offset), cursor_(start_offset),
+      egress_key_(std::move(egress_key)), tap_(tap) {
     if (tap_) return;
     stream_->consumer_count_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(stream_->mutex_);
@@ -23,15 +36,19 @@ Consumer::~Consumer() {
 }
 
 std::optional<media::MediaUnit> Consumer::next(std::chrono::milliseconds timeout) {
-    if (revoked()) return std::nullopt;
+    const auto stopped = [this] { return revoked() || ended_.load(std::memory_order_acquire); };
+    if (stopped()) return std::nullopt;
     auto r = stream_->ring_.read_from(cursor_, timeout);
-    if (!r) return std::nullopt;
+    // Stopped while waiting: the unit may already be of the new timeline.
+    if (!r || stopped()) return std::nullopt;
     if (r->lagged) lag_events_.fetch_add(1, std::memory_order_relaxed);
     cursor_ = r->unit.offset + 1;
     return std::move(r->unit);
 }
 
-bool Consumer::ended() const { return revoked() || stream_->ring_.closed(); }
+bool Consumer::ended() const {
+    return revoked() || ended_.load(std::memory_order_acquire) || stream_->ring_.closed();
+}
 
 // ---- Stream -----------------------------------------------------------------
 
@@ -47,6 +64,7 @@ bool Stream::attach_producer(const std::string& description) {
     std::lock_guard lock(mutex_);
     producer_description_ = description;
     producer_left_at_.reset();
+    if (last_timestamp_) resumed_at_ = ring_.next_offset();
     last_activity_ = util::mono_now();
     return true;
 }
@@ -61,7 +79,36 @@ bool Stream::detach_producer() {
 }
 
 void Stream::push(std::shared_ptr<const std::vector<std::uint8_t>> payload) {
+    if (const auto timestamp = media::first_timestamp(*payload)) follow_timeline(*timestamp);
     ring_.push(std::move(payload));
+}
+
+void Stream::follow_timeline(std::int64_t timestamp) {
+    const auto now = util::mono_now();
+    std::lock_guard lock(mutex_);
+    if (resumed_at_ && last_timestamp_) {
+        const std::int64_t advanced_ms =
+            media::timestamp_diff(timestamp, *last_timestamp_) / media::kTicksPerMs;
+        const std::int64_t passed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_timestamp_at_)
+                .count();
+        if (advanced_ms < -kTimelineToleranceMs ||
+            advanced_ms > passed_ms + kTimelineToleranceMs) {
+            int dropped = 0;
+            for (Consumer* c : consumers_) {
+                if (c->start_offset() >= *resumed_at_) continue; // joined the new publisher
+                c->end();
+                ++dropped;
+            }
+            log::for_component("registry")
+                ->info("stream {}: publisher restarted ({} ms on the timeline, {} ms passed), "
+                       "{} player(s) dropped to reconnect",
+                       stream_id_, advanced_ms, passed_ms, dropped);
+        }
+    }
+    resumed_at_.reset();
+    last_timestamp_ = timestamp;
+    last_timestamp_at_ = now;
 }
 
 std::unique_ptr<Consumer> Stream::open_consumer(std::string egress_key) {

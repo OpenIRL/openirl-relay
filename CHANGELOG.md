@@ -7,6 +7,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Stuttering audio after a publisher restarted its encoder within
+  `publisher_exit_delay_s`: players stayed connected while the timestamps
+  started over. The Relay now ends the players' connections in that case, so
+  they reconnect to the new stream. A publisher that only lost its connection
+  and carries on its timestamps still keeps its players.
+
 ## [2.1.0] - 2026-12-08
 
 ### Changed

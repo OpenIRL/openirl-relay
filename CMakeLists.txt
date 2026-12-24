@@ -172,6 +172,7 @@ target_include_directories(relay_plugin_abi INTERFACE
 add_library(relay_core STATIC
   src/util/log.cpp
   src/config/config.cpp
+  src/media/mpegts.cpp
   src/media/ring_buffer.cpp
   src/core/streamid.cpp
   src/core/stats.cpp

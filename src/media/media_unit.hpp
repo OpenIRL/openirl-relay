@@ -1,5 +1,6 @@
 // The protocol-agnostic currency: a chunk of MPEG-TS bytes + arrival ts +
-// monotonic offset. The engine never parses the TS.
+// monotonic offset. The engine passes the TS through unchanged and reads only
+// its timestamps (media/mpegts.hpp).
 #pragma once
 
 #include "util/time.hpp"

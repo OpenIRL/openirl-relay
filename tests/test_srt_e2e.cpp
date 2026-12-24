@@ -160,6 +160,39 @@ TEST(SrtEndToEnd, PublishThenPlayDeliversPayloadsInOrder) {
     for (std::uint32_t i = 0; i < received.size(); ++i) EXPECT_EQ(received[i], i);
 }
 
+TEST(SrtEndToEnd, RestartedPublisherDisconnectsThePlayerSoItStartsAfresh) {
+    constexpr std::int64_t kSecond = 90000;
+    Relay relay;
+    const auto send = [](SrtClient& publisher, std::int64_t pts) {
+        const auto payload = test::ts_payload(pts);
+        return srt_sendmsg(publisher.sock, reinterpret_cast<const char*>(payload->data()),
+                           static_cast<int>(payload->size()), -1, 1);
+    };
+    SrtClient player;
+    {
+        SrtClient publisher;
+        ASSERT_TRUE(publisher.connect(relay.ingest_port, "live_a"));
+        ASSERT_TRUE(relay.live("live_a"));
+        ASSERT_TRUE(player.connect(relay.egress_port, "play_a"));
+        ASSERT_TRUE(test::wait_until(
+            [&] { return relay.registry.find_live("live_a")->consumer_count() == 1; }));
+        ASSERT_NE(send(publisher, 100 * kSecond), SRT_ERROR);
+        char buf[1500];
+        ASSERT_EQ(srt_recvmsg(player.sock, buf, sizeof(buf)), 188);
+    }
+    ASSERT_TRUE(test::wait_until(
+        [&] { return !relay.registry.find_live("live_a")->has_producer(); }));
+
+    SrtClient restarted;
+    ASSERT_TRUE(restarted.connect(relay.ingest_port, "live_a"));
+    ASSERT_TRUE(relay.live("live_a"));
+    ASSERT_NE(send(restarted, 1 * kSecond), SRT_ERROR);
+    EXPECT_TRUE(player.dropped_within(3s));
+
+    SrtClient back;
+    EXPECT_TRUE(back.connect(relay.egress_port, "play_a"));
+}
+
 TEST(SrtEndToEnd, UnknownIngestKeyIsRejectedAtHandshake) {
     Relay relay;
     SrtClient publisher;
