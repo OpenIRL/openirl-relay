@@ -93,5 +93,8 @@ port = 1936
 # send_timeout_ms = 5000
 
 [log]
+# "debug" also logs what goes wrong on SRT/SRTLA publishers and players (data
+# or video stopping, lost or dropped packets, links going silent), one line
+# per incident, to trace a stream that stalls.
 level = "info"
 file = "/dev/stdout"

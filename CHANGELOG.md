@@ -7,6 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- At log level `debug`, SRT and SRTLA publishers and players log what goes
+  wrong while they are connected, and only that: data or a track (video,
+  audio) that stops and comes back, packets lost on the way or dropped as too
+  late, timestamp jumps, a player falling behind, and bonded links that join,
+  fall silent or leave. Each incident is one line, however long it lasts;
+  each connection ends with a one-line summary. They name a connection by its
+  number and stream id, never by key or address.
+
 ### Fixed
 
 - Stuttering audio after a publisher restarted its encoder within

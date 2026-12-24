@@ -189,6 +189,7 @@ add_library(relay_core STATIC
   src/plugin/settings_store.cpp
   src/protocols/srt/srt_common.cpp
   src/protocols/srt/srt_ingest.cpp
+  src/protocols/srt/srt_trace.cpp
   src/protocols/srt/srt_egress.cpp
   src/protocols/srtla/srtla_ingest.cpp
   src/api/http_server.cpp

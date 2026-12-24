@@ -38,7 +38,7 @@ private:
                                const sockaddr* peeraddr, const char* streamid);
     void accept_loop();
     void connection_loop(SRTSOCKET sock, std::unique_ptr<core::Consumer> consumer,
-                         std::string egress_key);
+                         std::string egress_key, const std::string& who);
     void reap_finished_locked();
 
     const Options opts_;

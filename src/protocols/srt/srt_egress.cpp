@@ -1,9 +1,11 @@
 #include "protocols/srt/srt_egress.hpp"
 
 #include "core/streamid.hpp"
+#include "protocols/srt/srt_trace.hpp"
 #include "util/log.hpp"
 
 #include <chrono>
+#include <optional>
 #include <stdexcept>
 
 namespace relay::protocols::srt {
@@ -122,21 +124,33 @@ void SrtEgressAdapter::accept_loop() {
         logger->info("player {} connected (key '{}', stream '{}')", peer_address(sock),
                      normalized->key, acquired.stream->ingest_key());
         auto consumer = acquired.stream->open_consumer(normalized->key);
+        std::string who = fmt::format("@{} (stream {})", sock, acquired.stream->stream_id());
         std::lock_guard lock(mutex_);
         active_.insert(sock);
         reap_finished_locked();
         conn_threads_.emplace_back([this, sock, consumer = std::move(consumer),
-                                    key = normalized->key]() mutable {
-            connection_loop(sock, std::move(consumer), std::move(key));
+                                    key = normalized->key, who = std::move(who)]() mutable {
+            connection_loop(sock, std::move(consumer), std::move(key), who);
         });
     }
 }
 
 void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
                                        std::unique_ptr<core::Consumer> consumer,
-                                       std::string egress_key) {
+                                       std::string egress_key, const std::string& who) {
     auto logger = log::for_component("srt-egress");
     std::uint64_t reported_lag = 0;
+
+    std::optional<EgressTrace> trace;
+    if (logger->should_log(spdlog::level::debug)) trace.emplace(logger, who, util::mono_now());
+    const auto check = [&](bool finish) {
+        const auto now = util::mono_now();
+        if (!trace || (!finish && !trace->due(now))) return;
+        SRT_TRACEBSTATS perf{};
+        const SRT_TRACEBSTATS* got = srt_bstats(sock, &perf, 0) != SRT_ERROR ? &perf : nullptr;
+        if (finish) trace->finish(now, consumer->lag_events(), got);
+        else trace->check(now, got);
+    };
 
     for (;;) {
         if (stopping_.load()) break;
@@ -145,6 +159,7 @@ void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
             break;
         }
         auto unit = consumer->next(kConsumerPoll);
+        check(false);
         if (!unit) {
             if (consumer->ended()) break; // producer gone for good
             // SRT detects a dead peer itself; also bail once the socket died.
@@ -173,8 +188,10 @@ void SrtEgressAdapter::connection_loop(SRTSOCKET sock,
                 failed = true;
         }
         if (failed) break;
+        if (trace) trace->sent(data.size(), unit->arrival_ts, util::mono_now());
     }
 
+    check(true); // what is still open, and the summary
     srt_close(sock);
     logger->info("player '{}' disconnected", egress_key);
     std::lock_guard lock(mutex_);

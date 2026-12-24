@@ -23,6 +23,7 @@ add_executable(relay_tests
   test_util.cpp
   test_process.cpp
   test_srt_e2e.cpp
+  test_srt_trace.cpp
   test_connection_events.cpp
 )
 target_link_libraries(relay_tests PRIVATE relay_core GTest::gtest_main)
